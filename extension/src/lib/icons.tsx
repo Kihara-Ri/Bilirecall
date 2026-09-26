@@ -141,6 +141,7 @@ export function SiteMark({ site, size = 14 }: { site: 'bilibili' | 'youtube'; si
   return (
     <svg
       class="site-mark"
+      data-site={site}
       width={size}
       height={size}
       viewBox="0 0 24 24"

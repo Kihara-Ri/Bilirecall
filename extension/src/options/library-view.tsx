@@ -1,17 +1,10 @@
 import { useState } from 'preact/hooks';
 import type { VideoRecord, Settings } from '../lib/types';
-import { inLibrary } from '../lib/history';
+import { inLibrary, ownerHomeUrl } from '../lib/history';
 import { sendToBackground } from '../lib/messages';
 import { agentBrief, recordToMarkdown } from '../lib/export';
 import { downloadText } from '../lib/download';
 import { SiteMark } from '../lib/icons';
-
-/** UP主主页：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL。 */
-function ownerHomeUrl(record: VideoRecord): string | undefined {
-  if (record.site === 'youtube') return record.ownerUrl;
-  return record.ownerMid ? `https://space.bilibili.com/${record.ownerMid}` : undefined;
-}
-
 /** 只有收录的视频进入知识库，历史来源和同步技术标签不出现在这里。 */
 export function LibraryView({
   records,
@@ -82,6 +75,7 @@ export function LibraryView({
                 {ownerHomeUrl(record) ? (
                   <a
                     class="owner-link"
+                    data-site={record.site}
                     href={ownerHomeUrl(record)}
                     target="_blank"
                     rel="noreferrer"

@@ -6,6 +6,7 @@ import {
   historyTime,
   inLibrary,
   interaction,
+  ownerHomeUrl,
   playbackUrl,
   type HistoryFilter,
 } from '../lib/history';
@@ -16,12 +17,6 @@ import { normalizeCoverUrl } from '../lib/media';
 import { safeClock, safeIso, safeStamp } from '../lib/time';
 import { DislikeIcon, LikeIcon, CoinIcon, FavoriteIcon, SiteMark } from '../lib/icons';
 
-/** UP主主页：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL。 */
-function ownerHomeUrl(record: VideoRecord): string | undefined {
-  if (record.site === 'youtube') return record.ownerUrl;
-  return record.ownerMid ? `https://space.bilibili.com/${record.ownerMid}` : undefined;
-}
-
 /** 站点 + UP主 名称行：名称可点击直接进入对方主页，后面接观看进度。 */
 function OwnerLine({ record, children }: { record: VideoRecord; children?: ComponentChildren }) {
   const home = ownerHomeUrl(record);
@@ -30,7 +25,7 @@ function OwnerLine({ record, children }: { record: VideoRecord; children?: Compo
     <p>
       <SiteMark site={record.site} size={13} />
       {home ? (
-        <a class="owner-link" href={home} target="_blank" rel="noreferrer" title={label} aria-label={label}>
+        <a class="owner-link" data-site={record.site} href={home} target="_blank" rel="noreferrer" title={label} aria-label={label}>
           {record.owner || '未知 UP主'}
         </a>
       ) : (

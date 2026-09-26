@@ -5,9 +5,23 @@ import { safeTime } from './time';
 
 export type HistoryFilter = 'all' | 'liked' | 'coined' | 'faved';
 
-/** 返回真实观看时间；旧导入占位时间不能用作观看证据，坏时间戳一律当 0。 */
+/**
+ * 返回真实观看时间；旧导入占位时间不能用作观看证据，坏时间戳一律当 0。
+ * YouTube 记录例外：`watched.lastAt` 来自站点列表的「N 天前看过」断言（不是本地播放上报），
+ * 不需要 hasPlayback 门。相对时间解析失败时时间为 0——记录会进「无观看时间」组而不是消失，
+ * 但绝不能拿同步时间冒充观看时间（B站 版本修过的那类 bug）。
+ */
 export function historyTime(record: VideoRecord): number {
-  return Math.max(safeTime(record.history?.watchedAt), hasPlayback(record.watched) ? safeTime(record.watched.lastAt) : 0);
+  return Math.max(
+    safeTime(record.history?.watchedAt),
+    hasPlayback(record.watched) || record.site === 'youtube' ? safeTime(record.watched.lastAt) : 0,
+  );
+}
+
+/** UP主主页：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL（三处视图共用）。 */
+export function ownerHomeUrl(record: VideoRecord): string | undefined {
+  if (record.site === 'youtube') return record.ownerUrl;
+  return record.ownerMid ? `https://space.bilibili.com/${record.ownerMid}` : undefined;
 }
 
 /** false 只用于经过 API 确认的否定状态；页面或列表观察到的正值仍有效。 */
@@ -52,7 +66,9 @@ export function historyGroups(
     if (record.history?.hidden) continue;
     if (needle && !`${record.title}\n${record.owner}`.toLowerCase().includes(needle)) continue;
     const time = historyTime(record);
-    if (filter === 'all' && !time && !record.archive?.origins?.includes('history')) continue;
+    // 无观看时间的历史导入（B站 历史 / YouTube 历史）仍要显示，归入「无观看时间」组。
+    const origins = record.archive?.origins ?? [];
+    if (filter === 'all' && !time && !origins.includes('history') && !origins.includes('yt-history')) continue;
     if (
       filter !== 'all' &&
       interaction(record, filter === 'liked' ? 'like' : filter === 'coined' ? 'coin' : 'favorite') !== true

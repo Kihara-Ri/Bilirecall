@@ -982,11 +982,15 @@ a.button:hover { background: var(--surface-3); text-decoration: none; }
 .history-info { padding-top: 2px; min-width: 0; }
 .history-info p { margin: 9px 0 4px; color: var(--text-2); font-size: 12px; }
 .meta-dot { padding: 0 8px; }
-/* 站点品牌小图标（simple-icons）：与 UP主 名称基线对齐，颜色跟随正文。 */
-.site-mark { display: inline-block; vertical-align: -2px; margin-right: 6px; color: var(--text-2); flex-shrink: 0; }
-/* UP主 名称可点击：样式上保持「这是正文的一部分」，hover 才提示可点。 */
-.owner-link { color: inherit; text-decoration: none; border-bottom: 1px solid transparent; }
-.owner-link:hover { color: var(--accent-text); border-bottom-color: currentColor; }
+/* 站点品牌小图标（simple-icons）：与 UP主 名称基线对齐，用平台自己的品牌色而非灰色。 */
+.site-mark { display: inline-block; vertical-align: -2px; margin-right: 6px; flex-shrink: 0; }
+.site-mark[data-site='bilibili'] { color: #00a1d6; }
+.site-mark[data-site='youtube'] { color: #ff0000; }
+/* UP主 名称可点击：常态与正文无异（无下划线/边线），悬停渐变为平台品牌色并轻微上浮。 */
+.owner-link { color: inherit; text-decoration: none; display: inline-block; transition: color 0.18s ease, transform 0.18s ease; }
+.owner-link:hover { transform: translateY(-1px); text-decoration: none; }
+.owner-link[data-site='bilibili']:hover { color: #00a1d6; }
+.owner-link[data-site='youtube']:hover { color: #ff0000; }
 .interaction-marks { display: flex; gap: 12px; color: var(--accent-text); min-height: 20px; font-size: 13px; }
 .row-menu { position: relative; }
 .row-menu summary { list-style: none; cursor: pointer; padding: 4px 8px; border-radius: 4px; text-align: center; font-size: 20px; line-height: 1; }

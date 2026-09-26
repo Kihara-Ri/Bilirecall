@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { agentBrief } from '../lib/export';
+import { ownerHomeUrl } from '../lib/history';
 import { analysisFresh, notionFresh, notionMissing } from '../lib/pipeline';
 import { sendToBackground } from '../lib/messages';
 import { downloadText } from '../lib/download';
@@ -492,13 +493,18 @@ export function Popup() {
               <div class="video-bar">
                 <p class="video-meta">
                   <SiteMark site={record.site} size={12} />
-                  {record.site === 'youtube' && record.ownerUrl ? (
+                  {ownerHomeUrl(record) ? (
                     <a
                       class="owner-link"
-                      href={record.ownerUrl}
+                      data-site={record.site}
+                      href={ownerHomeUrl(record)}
                       target="_blank"
                       rel="noreferrer"
-                      title={`打开 ${record.owner} 的 YouTube 频道`}
+                      title={
+                        record.site === 'youtube'
+                          ? `打开 ${record.owner} 的 YouTube 频道`
+                          : `打开 ${record.owner} 的 B站 主页`
+                      }
                     >
                       {record.owner || '未知 UP主'}
                     </a>

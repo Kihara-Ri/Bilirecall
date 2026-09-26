@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { newRecord } from '../src/lib/store';
 import { makeInfo } from './helpers';
 import { historyTime, historyGroups, interaction, inLibrary, playbackUrl } from '../src/lib/history';
-import { applyArchiveItem } from '../src/lib/archive';
+import { applyArchiveItem, applyYouTubeHistoryItem } from '../src/lib/archive';
 
 describe('history presentation contract', () => {
   it('does not present import timestamps as watch dates', () => {
@@ -23,6 +23,27 @@ describe('history presentation contract', () => {
     expect(historyGroups([r], 'all')).toEqual([]);
     r.archive = { origins: ['history'], seenAt: {}, archivedAt: 0 };
     expect(historyGroups([r], 'all')[0].label).toBe('无观看时间');
+  });
+
+  it('shows youtube history records even without a parsed watch time', () => {
+    // 回归：过滤条件只认 B站 的 history 来源，YouTube 记录（yt-history）相对时间解析失败
+    // （time=0）时曾被整体丢掉。修复后进「无观看时间」组，而不是从面板消失，
+    // 也绝不能拿同步时间冒充观看时间。
+    const yt = newRecord({ site: 'youtube', bvid: 'dQw4w9WgXcQ', title: '', owner: '', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+    const merged = applyYouTubeHistoryItem(yt, { videoId: 'dQw4w9WgXcQ', title: 'YT 视频', owner: '频道' });
+    expect(historyTime(merged)).toBe(0);
+    const groups = historyGroups([merged], 'all');
+    expect(groups).toHaveLength(1);
+    expect(groups[0].label).toBe('无观看时间');
+    expect(groups[0].records[0].key).toBe('yt:dQw4w9WgXcQ');
+  });
+
+  it('uses the site-asserted watch time for youtube records without local playback evidence', () => {
+    const yt = newRecord({ site: 'youtube', bvid: 'dQw4w9WgXcQ', title: '', owner: '', url: 'u' });
+    const merged = applyYouTubeHistoryItem(yt, { videoId: 'dQw4w9WgXcQ', title: 't', watchedAt: Date.now() - 3 * 86_400_000 });
+    // 站点断言的「N 天前看过」就是观看证据，visits/maxProgressRatio 缺省不影响。
+    expect(historyTime(merged)).toBe(merged.watched.lastAt);
+    expect(merged.watched.lastAt).toBeGreaterThan(0);
   });
 
   it('tolerates a record whose nested objects are missing', () => {
