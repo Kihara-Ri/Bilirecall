@@ -47,6 +47,21 @@ describe('bridge identity validation', () => {
     expect(sanitizeWatch({ identity: { bvid: '', aid: 1, cid: 2 }, secondsWatched: 1 })).toBeNull();
   });
 
+  it('accepts the int53 aid/cid that B站 issues since 2025', () => {
+    // 回归：上限曾是 int32(2147483647)，所有新视频的 identity 都被静默拒掉，
+    // 页面捕获一条也落不了库（表现为“还没有捕获到视频”）。
+    const modern = { bvid: 'BV1jWhD6mEwH', aid: 117335100756434, cid: 41799715754, page: 1 };
+    expect(validIdentity(modern)).toEqual(modern);
+    expect(sanitizeSnapshot({ identity: modern, tracks: [], at: 1 })?.identity).toEqual(modern);
+    expect(sanitizeVideo({ identity: modern, title: 'T', owner: 'U' })?.identity).toEqual(modern);
+    expect(sanitizeWatch({ identity: modern, secondsWatched: 1 })?.identity).toEqual(modern);
+  });
+
+  it('rejects integers beyond the safe range instead of storing a corrupted id', () => {
+    expect(validIdentity({ ...identity, aid: Number.MAX_SAFE_INTEGER + 1 })).toBeNull();
+    expect(validIdentity({ ...identity, cid: 1e16 })).toBeNull();
+  });
+
   it('survives junk in place of the payload', () => {
     for (const junk of [null, undefined, 0, 'snapshot', [], { identity: null }]) {
       expect(sanitizeSnapshot(junk)).toBeNull();

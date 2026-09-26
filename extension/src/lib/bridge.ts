@@ -27,8 +27,13 @@ const BVID = /^BV[0-9A-Za-z]{10}$/;
 const TRACK_SOURCES = ['page', 'player-wbi', 'proto'] as const;
 const ACTION_KINDS: ActionKind[] = ['like', 'unlike', 'coin', 'favorite', 'unfavorite', 'share'];
 
-/** 正整数（上限内）才认；'12' 这类字符串不认，避免把 `''` / `null` / `false` 当成 0。 */
-export function positiveInt(value: unknown, max = 2_147_483_647): number | null {
+/**
+ * 正整数（上限内）才认；'12' 这类字符串不认，避免把 `''` / `null` / `false` 当成 0。
+ * 上限默认是 2^53：B站 2025 年起把新稿件 aid / cid 扩成了超出 int32 的大数
+ * （例如 aid=117335100756434），再按 2^31-1 校验会把所有新视频的 identity 整个拒掉，
+ * 页面捕获于是「看起来在工作、实际一条都落不了库」。
+ */
+export function positiveInt(value: unknown, max = Number.MAX_SAFE_INTEGER): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= max ? value : null;
 }
 
@@ -116,7 +121,8 @@ export function sanitizeVideo(raw: unknown): PageVideoPayload | null {
     identity,
     title,
     owner,
-    ownerMid: optionalNumber(value.ownerMid, 2_147_483_647),
+    // 新注册账号的 mid 同样可能超过 int32，与 aid/cid 用同一上限。
+    ownerMid: optionalNumber(value.ownerMid, Number.MAX_SAFE_INTEGER),
     cover: text(value.cover, MAX_URL),
     category: text(value.category, MAX_TEXT),
     duration: optionalNumber(value.duration, MAX_SECONDS),
