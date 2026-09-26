@@ -16,7 +16,7 @@ import type { HistorySyncStatus } from '../lib/history-sync';
 import { sendToBackground } from '../lib/messages';
 import { normalizeCoverUrl } from '../lib/media';
 import { safeClock, safeIso, safeStamp } from '../lib/time';
-import { DislikeIcon, LikeIcon, CoinIcon, FavoriteIcon, SiteMark } from '../lib/icons';
+import { CoinIcon, FavoriteIcon, LikeIcon, SiteMark, YouTubeDislikeIcon, YouTubeLikeIcon } from '../lib/icons';
 
 /** 站点 + UP主 名称行：名称可点击直接进入对方主页，后面接观看进度。 */
 function OwnerLine({ record, children }: { record: VideoRecord; children?: ComponentChildren }) {
@@ -243,13 +243,13 @@ export function HistoryView({ records, refresh, notify }: Props) {
                     <OwnerLine record={record}>{progress}</OwnerLine>
                     <div class="interaction-marks">
                       {interaction(record, 'like') === true && (
-                        <span title="已点赞" aria-label="已点赞">
-                          <LikeIcon on size={16} />
+                        <span title={record.site === 'youtube' ? '已喜欢' : '已点赞'} aria-label={record.site === 'youtube' ? '已喜欢' : '已点赞'}>
+                          {record.site === 'youtube' ? <YouTubeLikeIcon on size={16} /> : <LikeIcon on size={16} />}
                         </span>
                       )}
                       {record.actions.disliked && (
                         <span title="已点踩（YouTube）" aria-label="已点踩">
-                          <DislikeIcon on size={16} />
+                          <YouTubeDislikeIcon on size={16} />
                         </span>
                       )}
                       {interaction(record, 'coin') === true && (

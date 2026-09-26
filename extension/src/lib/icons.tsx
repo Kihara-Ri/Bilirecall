@@ -42,6 +42,17 @@ const BILI_FAV = 'M19.8071 9.26152C18.7438 9.09915 17.7624 8.36846 17.3534 7.394
 const BILI_SHARE_VIEWBOX = '0 0 28 28';
 const BILI_SHARE = 'M12.6058 10.3326V5.44359C12.6058 4.64632 13.2718 4 14.0934 4C14.4423 4 14.78 4.11895 15.0476 4.33606L25.3847 12.7221C26.112 13.3121 26.2087 14.3626 25.6007 15.0684C25.5352 15.1443 25.463 15.2144 25.3847 15.2779L15.0476 23.6639C14.4173 24.1753 13.4791 24.094 12.9521 23.4823C12.7283 23.2226 12.6058 22.8949 12.6058 22.5564V18.053C7.59502 18.053 5.37116 19.9116 2.57197 23.5251C2.47607 23.6489 2.00031 23.7769 2.00031 23.2122C2.00031 16.2165 3.90102 10.3326 12.6058 10.3326Z';
 
+/**
+ * YouTube 的赞/踩图标（用户实测要求与 YouTube 页面一致，不再复用 B站 字形旋转）。
+ * copied verbatim from **Material Symbols** `thumb_up` / `thumb_down`（outlined, 24px），
+ * Apache 2.0 —— YouTube 播放器 UI 使用的就是 Material 图标家族。
+ */
+const YOUTUBE_LIKE_VIEWBOX = '0 -960 960 960';
+const YOUTUBE_LIKE =
+  'M720-120H280v-520l280-280 50 50q7 7 11.5 19t4.5 23v14l-44 174h258q32 0 56 24t24 56v80q0 7-2 15t-4 15L794-168q-9 20-30 34t-44 14Zm-360-80h360l120-280v-80H480l54-220-174 174v406Zm0-406v406-406Zm-80-34v80H160v360h120v80H80v-520h200Z';
+const YOUTUBE_DISLIKE =
+  'M240-840h440v520L400-40l-50-50q-7-7-11.5-19t-4.5-23v-14l44-174H120q-32 0-56-24t-24-56v-80q0-7 2-15t4-15l120-282q9-20 30-34t44-14Zm360 80H240L120-480v80h360l-54 220 174-174v-406Zm0 406v-406 406Zm80 34v-80h120v-360H680v-80h200v520H680Z';
+
 /** bootstrap-icons/icons/gear.svg */
 const GEAR_INNER = 'M8 4.754a3.246 3.246 0 1 0 0 6.492 3.246 3.246 0 0 0 0-6.492M5.754 8a2.246 2.246 0 1 1 4.492 0 2.246 2.246 0 0 1-4.492 0';
 const GEAR_OUTER = 'M9.796 1.343c-.527-1.79-3.065-1.79-3.592 0l-.094.319a.873.873 0 0 1-1.255.52l-.292-.16c-1.64-.892-3.433.902-2.54 2.541l.159.292a.873.873 0 0 1-.52 1.255l-.319.094c-1.79.527-1.79 3.065 0 3.592l.319.094a.873.873 0 0 1 .52 1.255l-.16.292c-.892 1.64.901 3.434 2.541 2.54l.292-.159a.873.873 0 0 1 1.255.52l.094.319c.527 1.79 3.065 1.79 3.592 0l.094-.319a.873.873 0 0 1 1.255-.52l.292.16c1.64.893 3.434-.902 2.54-2.541l-.159-.292a.873.873 0 0 1 .52-1.255l.319-.094c1.79-.527 1.79-3.065 0-3.592l-.319-.094a.873.873 0 0 1-.52-1.255l.16-.292c.893-1.64-.902-3.433-2.541-2.54l-.292.159a.873.873 0 0 1-1.255-.52zm-2.633.283c.246-.835 1.428-.835 1.674 0l.094.319a1.873 1.873 0 0 0 2.693 1.115l.291-.16c.764-.415 1.6.42 1.184 1.185l-.159.292a1.873 1.873 0 0 0 1.116 2.692l.318.094c.835.246.835 1.428 0 1.674l-.319.094a1.873 1.873 0 0 0-1.115 2.693l.16.291c.415.764-.42 1.6-1.185 1.184l-.291-.159a1.873 1.873 0 0 0-2.693 1.116l-.094.318c-.246.835-1.428.835-1.674 0l-.094-.319a1.873 1.873 0 0 0-2.692-1.115l-.292.16c-.764.415-1.6-.42-1.184-1.185l.159-.291A1.873 1.873 0 0 0 1.945 8.93l-.319-.094c-.835-.246-.835-1.428 0-1.674l.319-.094A1.873 1.873 0 0 0 3.06 4.377l-.16-.292c-.415-.764.42-1.6 1.185-1.184l.292.159a1.873 1.873 0 0 0 2.692-1.115z';
@@ -103,21 +114,16 @@ export function LikeIcon({ on, size }: ActionIconProps) {
   return biliGlyph(BILI_LIKE_VIEWBOX, BILI_LIKE, size, on);
 }
 
-/** YouTube 的「不喜欢」：没有官方字形可抄，复用点赞字形旋转 180°（同为实心拇指剪影）。 */
-export function DislikeIcon({ on, size }: ActionIconProps) {
-  return (
-    <svg
-      class="act-icon"
-      width={size ?? ACTION_SIZE}
-      height={size ?? ACTION_SIZE}
-      viewBox={BILI_LIKE_VIEWBOX}
-      aria-hidden="true"
-      fill="currentColor"
-      data-state={on ? 'on' : 'off'}
-    >
-      <path d={BILI_LIKE} transform="rotate(180 18 18)" fill-rule="evenodd" clip-rule="evenodd" />
-    </svg>
-  );
+/**
+ * YouTube 的赞/踩：直接使用 Material Symbols 的 thumb_up / thumb_down（YouTube UI 同款），
+ * 不再用 B站 字形旋转冒充。状态语义与 B站 相同：`.on` 外壳 + data-state。
+ */
+export function YouTubeLikeIcon({ on, size }: ActionIconProps) {
+  return biliGlyph(YOUTUBE_LIKE_VIEWBOX, YOUTUBE_LIKE, size, on);
+}
+
+export function YouTubeDislikeIcon({ on, size }: ActionIconProps) {
+  return biliGlyph(YOUTUBE_LIKE_VIEWBOX, YOUTUBE_DISLIKE, size, on);
 }
 
 export function CoinIcon({ on, size }: ActionIconProps) {

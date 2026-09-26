@@ -7,8 +7,8 @@ import { downloadText } from '../lib/download';
 import { providerLabel } from '../lib/ai';
 import {
   CoinIcon,
-  DislikeIcon,
-  SiteMark,
+  YouTubeDislikeIcon,
+  YouTubeLikeIcon,
   FavoriteIcon,
   GearIcon,
   InfoIcon,
@@ -17,6 +17,7 @@ import {
   NotionIcon,
   ProviderMark,
   RefreshIcon,
+  SiteMark,
   ShareIcon,
   SrtIcon,
   WriteIcon,
@@ -519,14 +520,14 @@ export function Popup() {
                         on={record.actions.like}
                         label={`喜欢：${record.actions.like ? '已喜欢' : '未喜欢'}`}
                         title={`喜欢：${record.actions.like ? '已喜欢' : '未喜欢'}（读取自 YouTube 页面）`}
-                        icon={<LikeIcon on={record.actions.like} />}
+                        icon={<YouTubeLikeIcon on={record.actions.like} />}
                       />
                       <ActionIcon
                         kind="dislike"
                         on={Boolean(record.actions.disliked)}
                         label={`不喜欢：${record.actions.disliked ? '已点踩' : '未点踩'}`}
                         title={`不喜欢：${record.actions.disliked ? '已点踩' : '未点踩'}（读取自 YouTube 页面）`}
-                        icon={<DislikeIcon on={Boolean(record.actions.disliked)} />}
+                        icon={<YouTubeDislikeIcon on={Boolean(record.actions.disliked)} />}
                       />
                     </>
                   ) : (
