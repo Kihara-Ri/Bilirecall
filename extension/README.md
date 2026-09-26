@@ -1,4 +1,4 @@
-# BiliRecall · B站 → Notion 知识库（Chrome 扩展）
+# Recall · B站 / YouTube → Notion 知识库（Chrome 扩展）
 
 把你在 B站**点赞 / 投币 / 收藏 / 分享**过的视频，自动沉淀成可检索的知识：
 
@@ -111,18 +111,25 @@ Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已�
 ## 工作原理
 
 ```text
-B站视频页
- ├─ inject.js  (MAIN world, document_start)
+B站视频页 / YouTube watch·shorts 页
+ ├─ inject.js / yt-inject.js  (MAIN world, document_start)
  │    挂钩 fetch / XHR，捕获播放器自己的 /x/player/wbi/v2 响应、
  │    /x/web-interface/(wbi/)view 元数据，以及点赞/投币/收藏/分享请求
  │    并读取 __INITIAL_STATE__（B站 把标题/UP主 服务端渲染进页面）
+ │    YouTube：yt-inject.js 捕获内联 ytInitialPlayerResponse / ytInitialData 与
+ │    /youtubei/v1/player·next 响应（轨道列表、原生语言默认轨、转录稿续传令牌、
+ │    客户端上下文、likeStatusEntity 赞/踩状态），以及 like/like·dislike·removelike 点击请求；
+ │    观看历史同步抓取 feed/history 页面内联数据（SW 侧，browse 续页），
+ │    桥就绪后可请求重放缓冲的最后一条观察（document_start vs document_idle 竞态）
  │    → window.postMessage
  ├─ content.js (ISOLATED world)
- │    转发给 service worker；上报播放进度
+ │    校验并转发给 service worker；上报播放进度
  └─ background.js (service worker)
       ├─ 本地记录（chrome.storage，带索引）
       ├─ 同步队列（chrome.alarms 定时重试，单个失败不阻塞队列）
       ├─ 字幕解析：选轨 → 一致读取 → 时长裁剪
+      │    B站：WBI 播放器接口 + protobuf 兜底
+      │    YouTube：timedtext json3（POT 强制空响应时回退页面捕获的 get_transcript 令牌）
       ├─ AI 摘要（可选）
       ├─ Notion 分批写入（幂等：已同步的不重复建页）
       └─ Webhook（可选）
@@ -134,15 +141,16 @@ B站视频页
 | --- | --- |
 | `src/lib/wbi.ts` | WBI 签名（含 MD5 实现，Web Crypto 没有 MD5） |
 | `src/lib/bili.ts` | 视频信息、WBI 播放器接口、protobuf 兜底、一致读取、B站 列表（历史 / 点赞 / 收藏） |
+| `src/lib/youtube.ts` | YouTube 字幕与历史：InnerTube player 兜底、timedtext json3 解析、`get_transcript` 回退（POT 强制时）、一致读取、feed/history 观看历史解析（ytInitialData + browse 续页） |
 | `src/lib/subtitle.ts` | 选轨、正文校验、SHA-256 摘要、时长裁剪、SRT、段落合并（补标点、去时间轴） |
 | `src/lib/protobuf.ts` | `/x/v2/subtitle/web/view` 二进制解析 |
 | `src/lib/notion.ts` | Blocks 构建、分批、列匹配（`matchColumns`）、自动补列（`ensureColumns`）、列自检（`reviewSchema`）、封面上传、在库查询（`checkLibrary`） |
 | `src/lib/outline.ts` | 分段提纲的时间段：优先用模型写的时间标记，缺失时按字幕定位 |
-| `src/lib/media.ts` | 封面地址规范化（`http` / `//` → `https`，只接受 B站 CDN） |
+| `src/lib/media.ts` | 封面地址规范化（`http` / `//` → `https`，只接受 B站 / YouTube 图片 CDN） |
 | `src/lib/ai.ts` | OpenAI 兼容摘要、按 baseUrl 识别提供商（`providerLabel`，即面板上那枚徽标） |
 | `src/lib/store.ts` | 存储抽象 + 仓库（记录 / 队列 / 搜索） |
 | `src/lib/http.ts` | 统一 fetch 包装与请求超时（B站 / 字幕 CDN / AI / Notion / Webhook 各有上限） |
-| `src/lib/bridge.ts` | 页面桥接的输入校验（BV 号格式、正整数 aid/cid、文本与轨道数截断、动作端点白名单） |
+| `src/lib/bridge.ts` | 页面桥接的输入校验（BV 号 / 11 位 videoId、正整数 aid/cid、文本与轨道数截断、动作端点白名单、转录令牌） |
 | `src/lib/stats.ts` | 归档统计 + 按版本号缓存（面板 1.5 秒轮询不重读整份归档） |
 | `src/lib/notes.ts` | 笔记编辑器原文 ↔ 落库数组的转换（空格与空行不被吞掉） |
 | `src/lib/archive.ts` | 本地归档来源与安全合并；不再主动推断远端删除 |
@@ -161,7 +169,7 @@ B站视频页
 **弹窗（396×≤600，不滚动）**：
 
 ```text
-BiliRecall · 3 条 · 1 已同步 · 1 需处理      ● B站已登录   ⚙
+Recall · 3 条 · 1 已同步 · 1 需处理      ● B站已登录   ⚙
 ┌───────────────────────────────────────────────┐
 │ Pi 大道至简：超越 Codex 和 Claude Code…        │
 │ AI 产品观察 · 科技 · 30:32        👍  🪙2  ⭐  ↗  │  ← 和 B站 一样的操作图标
@@ -287,6 +295,7 @@ npm run dev -- --smoke   # 无头自检：构建 → 重载 → 证明扩展真�
 
 | 场景 | 期望 |
 | --- | --- |
+| YouTube（watch 页夹具） | 页面 hook 捕获身份与元数据 → timedtext POT 空响应 → 页面捕获的转录稿令牌回退 → 两次一致读取落库（`yt:<videoId>`） |
 | CDN 稳定 | 两次独立读取一致 → 记录落库，`observations: 2`，正文精确匹配 |
 | CDN 每次返回不同正文（B站 的 bug） | 拒绝采信、`needs_review`、重试超过单次读取、Notion 不写入 |
 
@@ -298,7 +307,7 @@ npm run dev -- --smoke   # 无头自检：构建 → 重载 → 证明扩展真�
 - `alarms`：同步队列重试。
 - 登录态：**不申请 `cookies` 权限**。扩展只读 B站 自己的 `/x/web-interface/nav` 返回的 `isLogin` 字段来判断“有没有登录”；带凭据的请求（`credentials: 'include'`）由 `*.bilibili.com` 主机权限覆盖，扩展不读取、不导出、不上传任何 Cookie 值。
 - `tabs` / `notifications`：识别当前视频、同步完成通知。
-- 主机权限：`*.bilibili.com`、`*.hdslb.com`、`api.notion.com`；调用自建 AI / Webhook 时按需请求该域名权限。
+- 主机权限：`*.bilibili.com`、`*.hdslb.com`、`api.notion.com`、`www.youtube.com`（YouTube 字幕捕获）；调用自建 AI / Webhook 时按需请求该域名权限。
 - 所有凭据只存在本机 `chrome.storage.local`，不经过任何第三方服务，只发给你自己配置的端点。
 - 完整的数据清单、外发范围与删除方式见 [`docs/privacy.md`](docs/privacy.md)（可直接作为商店的隐私政策 URL 使用）。
 - 可选主机权限只声明了 https 通配与 `http://localhost`、`http://127.0.0.1`（本地模型），并且只在你点「测试 AI 连接 / 授权并测试 Webhook」时按需申请你填的那个域名——没声明过的 origin 申请会静默失败（连弹窗都没有）。
@@ -320,6 +329,10 @@ npm run dev -- --smoke   # 无头自检：构建 → 重载 → 证明扩展真�
 
 ## 已知限制
 
+- 少数视频的字幕被 YouTube 风控（扩展直接发起的 timedtext / get_transcript 请求被拒），扩展会转而捕获**页面自己加载的字幕**：你打开「显示转录稿」面板或开启 CC 字幕时，页面发出的字幕请求会被被动捕获（单次即可采信——它就是你在屏幕上看到的文字，标注为「转录稿（页面捕获）」）。开着 CC 观看的视频全程零操作。若页面上连面板本身都无法打开，说明当前网络环境被 YouTube 风控（换网络或登录后可恢复）。
+- YouTube 观看历史来自 `youtube.com/feed/history` 页面自身的数据（浏览器里登录了 YouTube 即可同步，无需任何 API 密钥）；YouTube 只给「N 天前看过」的相对时间，本地保存的是近似观看时间，进度统一显示「观看进度未知」。历史同步不触发收录，收录入口是打开视频页后的面板操作与写笔记。
+- YouTube 的账号级互动只有 喜欢 / 不喜欢（无投币 / 收藏概念），读自页面自身的 likeStatusEntity 与点赞按钮请求；YouTube 侧没有任何对外状态读取 API，所以没有 B站 那样的服务器复核。
+- YouTube 字幕 `auto` 优先原生语言默认轨；转录稿回退取的是页面转录面板的默认轨道（同为原生语言）。要强制指定语言请在设置里填语言代码（如 `zh-Hans` / `en`）。
 - 一致读取只能证明“多次观察一致”，不能证明字幕语义上一定属于该视频；AI 字幕本身也有错字与断句问题。
 - 无字幕的视频只能拿到标题/简介（可让 AI 基于此谨慎概述）。
 - 未登录时 B站 不返回字幕；扩展会明确提示“需要登录”，而不是“没有字幕”。

@@ -67,7 +67,7 @@ export function Options() {
   return (
     <div class="workspace">
       <aside class="workspace-nav">
-        <div class="workspace-brand">BiliRecall</div>
+        <div class="workspace-brand">Recall</div>
         <nav aria-label="主导航">
           {(['history', 'library', 'settings'] as const).map((value) => (
             <button

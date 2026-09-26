@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "BiliRecall · B站知识库",
-  "version": "1.1.0",
-  "description": "自动记录你点赞/投币/收藏/分享的 B站视频，抓取字幕（一致读取校验）、生成 AI 摘要，一键写入 Notion，并可导出给人和 AI Agent 检索。",
+  "name": "Recall · 视频知识库",
+  "version": "1.2.0",
+  "description": "自动收录 B站 / YouTube 视频：抓取字幕（一致读取校验）、AI 摘要、笔记，一键写入 Notion，可导出给人和 AI Agent 检索。",
   "minimum_chrome_version": "120",
   "permissions": [
     "storage",
@@ -14,7 +14,8 @@
   "host_permissions": [
     "https://*.bilibili.com/*",
     "https://*.hdslb.com/*",
-    "https://api.notion.com/*"
+    "https://api.notion.com/*",
+    "https://www.youtube.com/*"
   ],
   "optional_host_permissions": [
     "https://*/*",
@@ -27,7 +28,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "BiliRecall",
+    "default_title": "Recall",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -64,6 +65,27 @@
         "https://www.bilibili.com/list/*",
         "https://www.bilibili.com/medialist/play/*",
         "https://www.bilibili.com/cheese/play/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/watch*",
+        "https://www.youtube.com/shorts/*"
+      ],
+      "js": [
+        "yt-inject.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/watch*",
+        "https://www.youtube.com/shorts/*"
       ],
       "js": [
         "content.js"

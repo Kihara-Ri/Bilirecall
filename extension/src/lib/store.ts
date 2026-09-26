@@ -113,7 +113,8 @@ export function deepMerge<T>(base: T, patch: unknown): T {
 /**
  * Action state across schema versions: schema 1/2 stored a scored `value` object
  * (`{like, coins, favorite, share, score, reasons}`). The score was a misunderstanding and is
- * dropped; only the four flags B站 itself exposes are kept.
+ * dropped; only the action flags the site itself exposes are kept. `disliked` 只在出现过时保留
+ * （B站 记录永远没有这个字段，不为它们写入无意义的 false）。
  */
 export function normalizeActions(raw: any): ActionState {
   const legacy = raw?.actions ?? raw?.value ?? {};
@@ -123,6 +124,7 @@ export function normalizeActions(raw: any): ActionState {
     coin: Number.isFinite(coin) ? Math.min(2, Math.max(0, Math.trunc(coin))) : 0,
     favorite: Boolean(legacy.favorite),
     share: Boolean(legacy.share),
+    ...(legacy.disliked ? { disliked: true } : {}),
   };
 }
 
@@ -130,16 +132,19 @@ export function normalizeActions(raw: any): ActionState {
 export function normalizeRecord(raw: any): VideoRecord | undefined {
   if (!raw || typeof raw !== 'object' || !raw.key) return undefined;
   const safe = withSafeTimes(raw);
+  // site 是后加的判别字段：所有存量记录都是 B站；youtube 记录的 key 以 `yt:` 开头。
+  const site = safe.site === 'youtube' || String(safe.key).startsWith('yt:') ? 'youtube' : 'bilibili';
   const { value: _dropValue, ...rest } = safe;
   const actions = normalizeActions(safe);
   if (safe.steps && typeof safe.steps === 'object') {
-    return { ...rest, schemaVersion: SCHEMA_VERSION, actions, steps: withSafeSteps(safe.steps) } as VideoRecord;
+    return { ...rest, site, schemaVersion: SCHEMA_VERSION, actions, steps: withSafeSteps(safe.steps) } as VideoRecord;
   }
   const legacyNotion = (safe.notion ?? {}) as Record<string, unknown>;
   const legacyState = String(legacyNotion.state ?? 'pending');
   const mapped = legacyState === 'synced' ? 'ok' : legacyState === 'syncing' ? 'running' : legacyState === 'pending' ? 'idle' : 'error';
   return {
     ...rest,
+    site,
     schemaVersion: SCHEMA_VERSION,
     actions,
     steps: {
@@ -311,13 +316,16 @@ export function emptySteps() {
 }
 
 export function newRecord(input: {
+  site?: 'bilibili' | 'youtube';
+  /** bilibili：BV 号；youtube：11 位 videoId（复用同一身份槽位，见 VideoRecord 注释）。 */
   bvid: string;
-  aid: number;
-  cid: number;
+  aid?: number;
+  cid?: number;
   page?: number;
   title: string;
   owner: string;
   ownerMid?: number;
+  ownerUrl?: string;
   cover?: string;
   category?: string;
   duration?: number;
@@ -327,16 +335,19 @@ export function newRecord(input: {
   tags?: string[];
 }): VideoRecord {
   const now = Date.now();
+  const site = input.site === 'youtube' ? 'youtube' : 'bilibili';
   return {
     schemaVersion: SCHEMA_VERSION,
-    key: `${input.bvid}:${input.cid}`,
+    key: site === 'youtube' ? `yt:${input.bvid}` : `${input.bvid}:${input.cid ?? 0}`,
+    site,
     bvid: input.bvid,
-    aid: input.aid,
-    cid: input.cid,
+    aid: input.aid ?? 0,
+    cid: input.cid ?? 0,
     page: input.page ?? 1,
     title: input.title,
     owner: input.owner,
     ownerMid: input.ownerMid,
+    ownerUrl: input.ownerUrl,
     cover: input.cover,
     category: input.category,
     duration: input.duration,

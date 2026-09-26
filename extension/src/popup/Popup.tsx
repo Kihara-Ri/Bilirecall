@@ -6,6 +6,8 @@ import { downloadText } from '../lib/download';
 import { providerLabel } from '../lib/ai';
 import {
   CoinIcon,
+  DislikeIcon,
+  SiteMark,
   FavoriteIcon,
   GearIcon,
   InfoIcon,
@@ -258,14 +260,16 @@ export function Popup() {
   }, []);
 
   const record = state?.record ?? null;
+  const onYoutube = state?.identity?.site === 'youtube' || record?.site === 'youtube';
   const brief = useMemo(() => (record ? agentBrief(record) : ''), [record]);
 
   // Ask B站 once per video as soon as the popup opens, so the icons show server state.
+  // YouTube 没有账号级读取接口（状态来自页面捕获），发这个请求只会得到一次 -400。
   useEffect(() => {
-    if (!record || actionsSyncedFor === record.key) return;
+    if (!record || onYoutube || actionsSyncedFor === record.key) return;
     setActionsSyncedFor(record.key);
     void sendToBackground({ type: 'refresh-actions', key: record.key, force: true }).then(() => refresh());
-  }, [record?.key, actionsSyncedFor]);
+  }, [record?.key, actionsSyncedFor, onYoutube]);
 
   async function act(label: string, fn: () => Promise<void>) {
     setBusy(label);
@@ -333,7 +337,6 @@ export function Popup() {
     : login.isLogin
       ? { cls: 'ok', text: 'B站已登录' }
       : { cls: 'warn', text: '未登录' };
-
   const subtitle = record ? subtitleView(record) : null;
   const analysis = record ? analysisView(record, settings.ai) : null;
   const notion = record ? notionView(record, settings.notion, settings.notionMissing) : null;
@@ -405,7 +408,9 @@ export function Popup() {
     : [];
   const relationLocal = record?.relation?.source === 'local';
   const relationTitle = record?.relation?.fetchedAt
-    ? `${new Date(record.relation.fetchedAt).toLocaleString()} 读取自 ${record.relation.source === 'api' ? 'B站 API' : '本机记录'}`
+    ? `${new Date(record.relation.fetchedAt).toLocaleString()} 读取自 ${
+        record.relation.source === 'api' ? 'B站 API' : record.relation.source === 'page' ? 'YouTube 页面' : '本机记录'
+      }`
     : '';
 
   return (
@@ -414,29 +419,37 @@ export function Popup() {
         <div class="brand">
           <span class="brand-mark" aria-hidden="true" />
           <div>
-            <div class="brand-name">BiliRecall</div>
+            <div class="brand-name">Recall</div>
             <div class="brand-sub">
               {stats
                 ? `${stats.total} 条 · ${stats.synced} 已同步${stats.needsReview ? ` · ${stats.needsReview} 需处理` : ''}`
-                : 'B站 → Notion 知识库'}
+                : '视频 → Notion 知识库'}
             </div>
           </div>
         </div>
         <div class="header-actions">
-          <button
-            class="conn"
-            title={
-              login
-                ? `B站 ${login.isLogin ? '已登录' : '未登录'}（${new Date(login.checkedAt).toLocaleString()} 检查）· 点击把 B站 的历史 / 点赞 / 收藏同步到本地归档`
-                : '正在检测 B站 登录状态…'
-            }
-            disabled={busy !== null}
-            onClick={() => void syncArchive()}
-          >
-            <i class={`dot ${conn.cls}`} />
-            {conn.text}
-            {login?.isLogin ? <RefreshIcon size={13} /> : null}
-          </button>
+          {onYoutube ? (
+            // YouTube 页面没有 B站 登录态：这里只是一个站点标记，不是同步入口。
+            <span class="conn" title="YouTube：互动状态读取自页面本身，历史同步仅支持 B站">
+              <i class="dot idle" />
+              YouTube
+            </span>
+          ) : (
+            <button
+              class="conn"
+              title={
+                login
+                  ? `B站 ${login.isLogin ? '已登录' : '未登录'}（${new Date(login.checkedAt).toLocaleString()} 检查）· 点击把 B站 的历史 / 点赞 / 收藏同步到本地归档`
+                  : '正在检测 B站 登录状态…'
+              }
+              disabled={busy !== null}
+              onClick={() => void syncArchive()}
+            >
+              <i class={`dot ${conn.cls}`} />
+              {conn.text}
+              {login?.isLogin ? <RefreshIcon size={13} /> : null}
+            </button>
+          )}
           <button
             class="icon icon-lg"
             title="设置与全部记录"
@@ -457,13 +470,18 @@ export function Popup() {
           <div class="empty">
             <div class="empty-icon">◎</div>
             <p class="empty-title">还没有捕获到视频</p>
-            <p class="empty-text">在 B站 视频页做出点赞 / 投币 / 收藏 / 分享，就会自动记录。</p>
+            <p class="empty-text">
+              在 B站 点赞 / 投币 / 收藏 / 分享，或打开 YouTube 视频页并点赞 / 点踩，就会自动记录。
+            </p>
             <ol class="steps">
-              <li>打开一个 B站视频</li>
-              <li>点一下 点赞 / 投币 / 收藏 / 分享</li>
+              <li>打开一个 B站 或 YouTube 视频</li>
+              <li>点一下 互动按钮，或写一条笔记</li>
               <li>回到这里抓取字幕、写笔记</li>
             </ol>
-            <button onClick={() => void chrome.tabs.create({ url: 'https://www.bilibili.com' })}>打开 B站</button>
+            <div class="actions">
+              <button onClick={() => void chrome.tabs.create({ url: 'https://www.bilibili.com' })}>打开 B站</button>
+              <button onClick={() => void chrome.tabs.create({ url: 'https://www.youtube.com' })}>打开 YouTube</button>
+            </div>
           </div>
         ) : (
           <>
@@ -473,38 +491,75 @@ export function Popup() {
               </h1>
               <div class="video-bar">
                 <p class="video-meta">
-                  {[record.owner || '未知 UP主', record.category, duration(record.duration)].filter(Boolean).join(' · ')}
+                  <SiteMark site={record.site} size={12} />
+                  {record.site === 'youtube' && record.ownerUrl ? (
+                    <a
+                      class="owner-link"
+                      href={record.ownerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={`打开 ${record.owner} 的 YouTube 频道`}
+                    >
+                      {record.owner || '未知 UP主'}
+                    </a>
+                  ) : (
+                    record.owner || '未知 UP主'
+                  )}
+                  {record.category ? ` · ${record.category}` : ''}
+                  {duration(record.duration) ? ` · ${duration(record.duration)}` : ''}
                 </p>
                 <div class="signals" title={relationTitle}>
-                  <ActionIcon
-                    kind="like"
-                    on={record.actions.like}
-                    label={`点赞：${record.actions.like ? '已点赞' : '未点赞'}`}
-                    title={`点赞：${record.actions.like ? '已点赞' : '未点赞'}（读取自 B站）`}
-                    icon={<LikeIcon on={record.actions.like} />}
-                  />
-                  <ActionIcon
-                    kind="coin"
-                    on={record.actions.coin > 0}
-                    label={`投币 ${record.actions.coin} 枚`}
-                    count={record.actions.coin || undefined}
-                    title={`投币：${record.actions.coin} 枚（读取自 B站）`}
-                    icon={<CoinIcon on={record.actions.coin > 0} />}
-                  />
-                  <ActionIcon
-                    kind="favorite"
-                    on={record.actions.favorite}
-                    label={`收藏：${record.actions.favorite ? '已收藏' : '未收藏'}`}
-                    title={`收藏：${record.actions.favorite ? '已收藏' : '未收藏'}（读取自 B站）`}
-                    icon={<FavoriteIcon on={record.actions.favorite} />}
-                  />
-                  <ActionIcon
-                    kind="share"
-                    on={record.actions.share}
-                    label={`分享：${record.actions.share ? '已分享' : '未分享'}`}
-                    title={`分享：${record.actions.share ? '已分享' : '未分享'}（B站 不保存分享状态，此为本机记录）`}
-                    icon={<ShareIcon on={record.actions.share} />}
-                  />
+                  {record.site === 'youtube' ? (
+                    // YouTube：账号的赞/踩状态，读自页面自身（likeStatusEntity），没有投币/收藏。
+                    <>
+                      <ActionIcon
+                        kind="like"
+                        on={record.actions.like}
+                        label={`喜欢：${record.actions.like ? '已喜欢' : '未喜欢'}`}
+                        title={`喜欢：${record.actions.like ? '已喜欢' : '未喜欢'}（读取自 YouTube 页面）`}
+                        icon={<LikeIcon on={record.actions.like} />}
+                      />
+                      <ActionIcon
+                        kind="dislike"
+                        on={Boolean(record.actions.disliked)}
+                        label={`不喜欢：${record.actions.disliked ? '已点踩' : '未点踩'}`}
+                        title={`不喜欢：${record.actions.disliked ? '已点踩' : '未点踩'}（读取自 YouTube 页面）`}
+                        icon={<DislikeIcon on={Boolean(record.actions.disliked)} />}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <ActionIcon
+                        kind="like"
+                        on={record.actions.like}
+                        label={`点赞：${record.actions.like ? '已点赞' : '未点赞'}`}
+                        title={`点赞：${record.actions.like ? '已点赞' : '未点赞'}（读取自 B站）`}
+                        icon={<LikeIcon on={record.actions.like} />}
+                      />
+                      <ActionIcon
+                        kind="coin"
+                        on={record.actions.coin > 0}
+                        label={`投币 ${record.actions.coin} 枚`}
+                        count={record.actions.coin || undefined}
+                        title={`投币：${record.actions.coin} 枚（读取自 B站）`}
+                        icon={<CoinIcon on={record.actions.coin > 0} />}
+                      />
+                      <ActionIcon
+                        kind="favorite"
+                        on={record.actions.favorite}
+                        label={`收藏：${record.actions.favorite ? '已收藏' : '未收藏'}`}
+                        title={`收藏：${record.actions.favorite ? '已收藏' : '未收藏'}（读取自 B站）`}
+                        icon={<FavoriteIcon on={record.actions.favorite} />}
+                      />
+                      <ActionIcon
+                        kind="share"
+                        on={record.actions.share}
+                        label={`分享：${record.actions.share ? '已分享' : '未分享'}`}
+                        title={`分享：${record.actions.share ? '已分享' : '未分享'}（B站 不保存分享状态，此为本机记录）`}
+                        icon={<ShareIcon on={record.actions.share} />}
+                      />
+                    </>
+                  )}
                 </div>
               </div>
               {relationLocal && (

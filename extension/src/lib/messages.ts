@@ -1,21 +1,32 @@
 import type { DeepPartial, Settings, UserNotes, VideoRecord } from './types';
 import type { ActionSignal } from './events';
 
+export type SiteName = 'bilibili' | 'youtube';
+
 export interface PageTrack {
   id: string;
   language: string;
   label: string;
   url: string;
   endpoint: string;
-  source: 'page' | 'player-wbi' | 'proto';
+  source: 'page' | 'player-wbi' | 'proto' | 'youtube';
   isAI: boolean;
 }
 
+/**
+ * 视频身份。`site` 是判别字段：
+ *  - bilibili：bvid + aid/cid（与旧消息形状兼容，`site` 缺省时按 bilibili 处理）；
+ *  - youtube：videoId（11 位）。
+ */
 export interface PageIdentity {
-  bvid: string;
-  aid: number;
-  cid: number;
+  site?: SiteName;
+  /** bilibili：BV 号。 */
+  bvid?: string;
+  aid?: number;
+  cid?: number;
   page?: number;
+  /** youtube：11 位视频 ID。 */
+  videoId?: string;
 }
 
 export interface PageSnapshotPayload {
@@ -24,9 +35,58 @@ export interface PageSnapshotPayload {
   needLoginSubtitle: boolean;
   endpoint: string;
   title?: string;
+  /** YouTube：播放器 audioTracks 指定的默认字幕轨（原生语言），auto 语言时优先选它。 */
+  defaultTrackId?: string;
   url: string;
   at: number;
 }
+
+/** YouTube 页面自身渲染的互动状态（frameworkUpdates 的 likeStatusEntity）。 */
+export interface PageActionsPayload {
+  videoId: string;
+  likeStatus: 'LIKE' | 'DISLIKE' | 'INDIFFERENT';
+  at: number;
+}
+
+/** YouTube「显示转录稿」面板的续传参数，以及发起该请求所需的页面客户端上下文。 */
+export interface PageTranscriptPayload {
+  videoId: string;
+  params: string;
+  /** ytcfg 的 VISITOR_DATA（长版会话令牌）；面板请求以 x-goog-visitor-id 头携带它。 */
+  visitorData?: string;
+  clientVersion?: string;
+  hl?: string;
+  gl?: string;
+  at: number;
+}
+
+/** 每次网络响应独立编号；桥重放不得增加一致性读取次数。 */
+export interface PanelTranscript {
+  videoId: string;
+  requestId: string;
+  body: string;
+  /**
+   * 捕获来源：`transcript` = 转录稿面板的 get_transcript 响应（transcriptSegmentRenderer 结构）；
+   * `timedtext` = 播放器 CC 字幕的 timedtext 响应（json3 结构）。两者解析方式不同，
+   * 缺省按 transcript 处理（旧消息兼容）。
+   */
+  kind?: 'transcript' | 'timedtext';
+}
+
+export type TabRequest = { type: 'page-read-transcripts'; videoId: string } | PageFetchTranscriptRequest;
+export type PanelTranscriptResponse = { ok: true; captures: PanelTranscript[] } | { ok: false; error: string };
+
+export interface PageFetchTranscriptRequest {
+  type: 'page-fetch-transcript';
+  videoId: string;
+  params: string;
+  visitorData?: string;
+  clientVersion?: string;
+  hl?: string;
+  gl?: string;
+}
+
+export type TabResponse = { ok: true; text: string } | { ok: false; error: string };
 
 export interface WatchPayload {
   identity: PageIdentity;
@@ -46,6 +106,8 @@ export interface PageVideoPayload {
   title: string;
   owner: string;
   ownerMid?: number;
+  /** YouTube：频道主页 URL（https + youtube.com 自家域），历史页里「UP主名可点击」用。 */
+  ownerUrl?: string;
   cover?: string;
   category?: string;
   duration?: number;
@@ -58,6 +120,8 @@ export interface PageVideoPayload {
 export type ContentMessage =
   | { type: 'page-snapshot'; payload: PageSnapshotPayload }
   | { type: 'page-video'; payload: PageVideoPayload }
+  | { type: 'page-transcript'; payload: PageTranscriptPayload }
+  | { type: 'page-actions'; payload: PageActionsPayload }
   | { type: 'action'; payload: ActionSignal }
   | { type: 'watch'; payload: WatchPayload };
 

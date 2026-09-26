@@ -584,11 +584,335 @@ async function viewerSmoke() {
   }
 }
 
+const YT_ID = 'dQw4w9WgXcQ';
+const YT_KEY = `yt:${YT_ID}`;
+
+/** YouTube watch 页夹具：内联 ytInitialPlayerResponse / ytInitialData，与真实页面的数据形状一致。 */
+function ytFixtureHtml() {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>NGGU - YouTube</title>
+  <script>
+    window.ytcfg = { get: (key) => ({
+      VISITOR_DATA: 'E2E-LONG-VISITOR-DATA-FOR-PANEL-HEADER',
+      INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.20260925.01.00', hl: 'ja', gl: 'JP' } },
+      INNERTUBE_CONTEXT_CLIENT_VERSION: '2.20260925.01.00',
+    })[key] };
+    window.ytInitialPlayerResponse = {
+      playabilityStatus: { status: 'OK' },
+      videoDetails: {
+        videoId: '${YT_ID}',
+        title: '端到端 YouTube 视频',
+        author: 'E2E Channel',
+        channelId: 'UCe2e',
+        lengthSeconds: '213',
+        shortDescription: '夹具简介',
+        thumbnail: { thumbnails: [
+          { url: 'https://i.ytimg.com/vi/${YT_ID}/default.jpg', width: 120 },
+          { url: 'https://i.ytimg.com/vi/${YT_ID}/maxresdefault.jpg', width: 1280 },
+        ] },
+      },
+      microformat: { playerMicroformatRenderer: { publishDate: '2020-05-13T00:00:00-07:00', ownerProfileUrl: 'https://www.youtube.com/@E2EChannel' } },
+      captions: { playerCaptionsTracklistRenderer: {
+        captionTracks: [
+          { vssId: 'en', languageCode: 'en',
+            baseUrl: 'https://www.youtube.com/api/timedtext?v=${YT_ID}&lang=en',
+            name: { simpleText: 'English (manual translation)' } },
+          { vssId: 'a.es', languageCode: 'es', kind: 'asr',
+            baseUrl: 'https://www.youtube.com/api/timedtext?v=${YT_ID}&lang=es&kind=asr',
+            name: { simpleText: 'Español (auto-generated)' } },
+        ],
+        // 原生语言是西语：auto 必须选它，而不是第一条人工翻译轨。
+        audioTracks: [{ defaultCaptionTrackId: 'a.es' }],
+      } },
+    };
+    window.ytInitialData = {
+      currentVideoEndpoint: { watchEndpoint: { videoId: '${YT_ID}' } },
+      responseContext: { visitorData: 'E2E-VISITOR' },
+      frameworkUpdates: { entityBatchUpdate: { mutations: [
+        { payload: { likeStatusEntity: { key: 'entity-like-status-video-${YT_ID}', likeStatus: 'LIKE' } } },
+      ] } },
+      engagementPanels: [
+        { engagementPanelSectionListRenderer: {
+            panelIdentifier: 'engagement-panel-searchable-transcript',
+            content: { continuationItemRenderer: { continuationEndpoint: {
+              commandMetadata: { webCommandMetadata: { apiUrl: '/youtubei/v1/get_transcript' } },
+              getTranscriptEndpoint: { params: 'E2E-TRANSCRIPT-PARAMS' },
+            } } },
+        } },
+      ],
+    };
+  </script></head><body><h1>E2E YouTube fixture</h1><video id="v"></video></body></html>`;
+}
+
+/**
+ * feed/history 夹具：一条不重复的历史视频 + 「Watched 5 days ago」相对时间。
+ * 注意必须是严格的 JSON（真实页面内联的就是 JSON），extractInitialData 走 JSON.parse。
+ */
+function ytHistoryFixtureHtml() {
+  const data = {
+    contents: [
+      {
+        sectionListRenderer: {
+          contents: [
+            {
+              itemSectionRenderer: {
+                contents: [
+                  {
+                    videoRenderer: {
+                      videoId: 'abcXYZ12345',
+                      title: { runs: [{ text: '历史里的 YouTube 视频' }] },
+                      ownerText: { runs: [{ text: '历史频道', navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@history-up' } } }] },
+                      lengthText: { simpleText: '3:21' },
+                      thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/abcXYZ12345/hq720.jpg', width: 720 }] },
+                      viewCountText: { simpleText: 'Watched 5 days ago' },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    ],
+  };
+  return `<!doctype html><html><head><meta charset="utf-8"><title>History - YouTube</title>
+  <script>window.ytInitialData = ${JSON.stringify(data)};</script></head><body>history</body></html>`;
+}
+
+function ytTranscriptFixture() {
+  return {
+    actions: [
+      {
+        updateEngagementPanelAction: {
+          content: {
+            transcriptRenderer: {
+              content: {
+                transcriptSearchPanelRenderer: {
+                  body: {
+                    transcriptSegmentListRenderer: {
+                      initialSegments: [
+                        { transcriptSegmentRenderer: { startMs: '1000', endMs: '3000', snippet: { runs: [{ text: '面板第一句' }] }, startTimeText: '0:01' } },
+                        { transcriptSegmentRenderer: { startMs: '3000', endMs: '6000', snippet: { runs: [{ text: '面板第二句' }] }, startTimeText: '0:03' } },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * YouTube 场景。potEnforced=true：timedtext 全部空响应（yt-dlp #13075 的 POT 强制行为），
+ * 页面捕获的 get_transcript 令牌必须把字幕救回来；false：原生语言默认轨直接经 timedtext 取到。
+ * 页面 hook 的捕获与流水线落库全程不触真实网络。
+ */
+async function scenarioYouTube({ potEnforced = false, panelCapture = false } = {}) {
+  const { context, userDataDir } = await launch();
+  try {
+    // Default-deny 必须在 service worker 启动之前就位：启动即触发一轮历史同步，
+    // 路由注册晚了请求就会漏到真实 YouTube / B站。
+    await context.route('https://api.bilibili.com/**', (route) => route.abort());
+    await context.route('https://api.notion.com/**', (route) => route.abort());
+    await context.route('https://www.youtube.com/**', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/watch') {
+        return route.fulfill({ status: 200, contentType: 'text/html', body: ytFixtureHtml() });
+      }
+      if (url.pathname === '/youtubei/v1/player') {
+        // 页面 hook 丢失时的 SW 兜底来源；本场景走不到，但测试不应对实现细节过敏感。
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'access-control-allow-origin': 'https://www.youtube.com' },
+          body: JSON.stringify({
+            playabilityStatus: { status: 'OK' },
+            videoDetails: { videoId: YT_ID, title: '兜底标题', author: '兜底UP', lengthSeconds: '213', shortDescription: '' },
+            microformat: { playerMicroformatRenderer: { publishDate: '2020-05-13T00:00:00-07:00', ownerProfileUrl: 'https://www.youtube.com/@E2EChannel' } },
+      captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } },
+          }),
+        });
+      }
+      if (url.pathname === '/api/timedtext') {
+        if (potEnforced) {
+          // POT 强制的表现：HTTP 200、响应体为空。
+          return route.fulfill({ status: 200, contentType: 'application/json', body: '' });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'access-control-allow-origin': 'https://www.youtube.com' },
+          body: JSON.stringify({ events: [
+            { tStartMs: 0, dDurationMs: 1000, segs: [{ utf8: '原生第一句' }] },
+            { tStartMs: 1000, dDurationMs: 1000, segs: [{ utf8: '原生第二句' }] },
+          ] }),
+        });
+      }
+      if (url.pathname === '/youtubei/v1/get_transcript') {
+        // 与生产故障同构：SW 直连（无面板头）被 400 拒绝；只有带 x-goog-visitor-id 的
+        // 页内代发（内容脚本同源 fetch）才放行——验证完整回退链。
+        const panelHeader = route.request().headers()['x-goog-visitor-id'];
+        if (!panelHeader || (panelCapture && route.request().postDataJSON()?.params !== 'NATIVE-PANEL')) {
+          return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 400, message: 'Precondition check failed.' } }) });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: { 'access-control-allow-origin': 'https://www.youtube.com' },
+          body: JSON.stringify(ytTranscriptFixture()),
+        });
+      }
+      if (url.pathname === '/feed/history') {
+        return route.fulfill({ status: 200, contentType: 'text/html', body: ytHistoryFixtureHtml() });
+      }
+      if (url.pathname === '/youtubei/v1/browse') {
+        // 历史续页：夹具只有一页，返回空列表终结分页。
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ continuationItems: [] }) });
+      }
+      return route.abort();
+    });
+
+    const worker = await workerOf(context);
+    const page = await context.newPage();
+    await page.goto(`https://www.youtube.com/watch?v=${YT_ID}`, { waitUntil: 'load' });
+
+    // 页面 hook → 桥 → SW：记录必须自动落库（site=youtube，key=yt:<videoId>）。
+    let record;
+    const captured = Date.now() + 15000;
+    while (Date.now() < captured) {
+      const data = await worker.evaluate((key) => chrome.storage.local.get(`rec:${key}`), YT_KEY);
+      record = data?.[`rec:${YT_KEY}`];
+      if (record?.title && record?.owner) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    const capturedMeta = { title: record?.title, owner: record?.owner, ownerUrl: record?.ownerUrl, cover: record?.cover, duration: record?.duration, site: record?.site, url: record?.url };
+
+    // YouTube 没有 B站 的互动钩子，入库后由面板触发流水线（与用户点「同步」一致）。
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${extensionId()}/popup.html`, { waitUntil: 'load' });
+    await popup.evaluate(async (key) => {
+      await chrome.runtime.sendMessage({ type: 'sync-now', key });
+    }, YT_KEY);
+
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      const data = await worker.evaluate((key) => chrome.storage.local.get(`rec:${key}`), YT_KEY);
+      record = data[`rec:${YT_KEY}`];
+      const state = record?.steps?.subtitle?.state;
+      if (state === 'ok' || state === 'error') break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
+    let rejectedBeforeCapture;
+    let singleCaptureAccepted;
+    if (panelCapture) {
+      // 没有任何页面捕获时：报风控指引 + 路径诊断。
+      rejectedBeforeCapture = record?.steps?.subtitle?.state === 'error'
+        && /显示转录稿/.test(record?.steps?.subtitle?.error ?? '')
+        && /页内：HTTP 400；后台：HTTP 400/.test(record?.steps?.subtitle?.error ?? '');
+      const capture = async (xhr) => page.evaluate(async ({ xhr, videoId }) => {
+        const body = JSON.stringify({ params: 'NATIVE-PANEL', externalVideoId: videoId });
+        if (xhr) {
+          await new Promise((resolve, reject) => {
+            const request = new XMLHttpRequest();
+            request.open('POST', '/youtubei/v1/get_transcript');
+            request.responseType = 'json';
+            request.setRequestHeader('x-goog-visitor-id', 'FIXTURE');
+            request.onload = resolve;
+            request.onerror = reject;
+            request.send(body);
+          });
+        } else {
+          await fetch('/youtubei/v1/get_transcript', { method: 'POST', headers: { 'x-goog-visitor-id': 'FIXTURE' }, body });
+        }
+      }, { xhr, videoId: YT_ID });
+      const retry = async (step) => {
+        await popup.evaluate(async ({ key, step }) => chrome.runtime.sendMessage({ type: 'sync-now', key, step }), { key: YT_KEY, step });
+        return (await worker.evaluate((key) => chrome.storage.local.get(`rec:${key}`), YT_KEY))[`rec:${YT_KEY}`];
+      };
+      await capture(false);
+      await page.waitForTimeout(100);
+      // 重放桥消息不能把一次网络响应伪装成两次读取：仍是单次采信（observations 1）。
+      await page.evaluate(() => window.postMessage({ source: 'bilivault-bridge', type: 'replay' }, '*'));
+      await page.waitForTimeout(100);
+      record = await retry();
+      singleCaptureAccepted = record?.steps?.subtitle?.state === 'ok'
+        && record?.subtitle?.observations === 1
+        && record?.subtitle?.track?.label === '转录稿（页面捕获）';
+      await capture(true);
+      await page.waitForTimeout(100);
+      // 流水线幂等：字幕已 ok 后 sync-now 不再重跑，强制指定步进验证两条独立响应 → observations 2。
+      record = await retry('subtitle');
+    }
+
+    // 历史同步走同一入口。先清掉启动竞态留下的任务状态（SW 启动即同步，可能在路由生效前
+    // 已把 yt 阶段消费掉），再强制开一轮：fresh 任务从 yt-history 阶段开始，命中夹具。
+    await worker.evaluate(() => chrome.storage.local.remove('history-sync-job'));
+    await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'sync-bilibili', force: true }).catch(() => undefined));
+    const historyDeadline = Date.now() + 20000;
+    let historyRecord;
+    while (Date.now() < historyDeadline) {
+      const data = await worker.evaluate((key) => chrome.storage.local.get(`rec:${key}`), 'yt:abcXYZ12345');
+      historyRecord = data['rec:yt:abcXYZ12345'];
+      if (historyRecord?.title) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    const historyMeta = {
+      title: historyRecord?.title,
+      owner: historyRecord?.owner,
+      ownerUrl: historyRecord?.ownerUrl,
+      duration: historyRecord?.duration,
+      origin: historyRecord?.archive?.origins?.includes('yt-history'),
+      watchedAt: historyRecord?.history?.watchedAt,
+      cover: historyRecord?.cover,
+    };
+
+    return {
+      capturedMeta,
+      rejectedBeforeCapture,
+      singleCaptureAccepted,
+      historyMeta,
+      subtitleStep: record?.steps?.subtitle?.state,
+      subtitleError: record?.steps?.subtitle?.error,
+      trackId: record?.subtitle?.track?.id,
+      trackLanguage: record?.subtitle?.track?.language,
+      trackLabel: record?.subtitle?.track?.label,
+      trackSource: record?.subtitle?.track?.source,
+      observations: record?.subtitle?.observations,
+      plainText: record?.subtitle?.plainText,
+      liked: record?.actions?.like,
+      disliked: record?.actions?.disliked,
+      relationSource: record?.relation?.source,
+      key: record?.key,
+    };
+  } finally {
+    await context.close();
+    await rm(userDataDir, { recursive: true, force: true });
+  }
+}
+
 if (process.env.E2E_ARCHIVE_ONLY === '1') {
   const result = await scenario('archive probe', () => [{from:0,to:1,content:'第一句'}], { settings:{notion:{enabled:false}},archive:true });
   console.log(JSON.stringify(result,null,2));
   process.exit(result.archiveToast === 'done' && result.archiveRecord?.actions?.coin === 2 ? 0 : 1);
 }
+
+if (process.env.E2E_YT_ONLY === '1') {
+  const native = await scenarioYouTube({ potEnforced: false });
+  const fallback = await scenarioYouTube({ potEnforced: true });
+  const panel = await scenarioYouTube({ potEnforced: true, panelCapture: true });
+  console.log(JSON.stringify({ native, fallback, panel }, null, 2));
+  const ok = native.subtitleStep === 'ok' && native.trackId === 'a.es' && native.liked === true
+    && fallback.subtitleStep === 'ok' && fallback.trackLabel === '转录稿（面板）'
+    && panel.rejectedBeforeCapture && panel.singleCaptureAccepted && panel.subtitleStep === 'ok'
+    && panel.observations === 2 && panel.trackLabel === '转录稿（页面捕获）';
+  process.exit(ok ? 0 : 1);
+}
+
+
 
 const stable = await scenario('stable CDN', () => [
   { from: 0, to: 1, content: '第一句' },
@@ -620,10 +944,13 @@ const noRelation = await scenario('B站 state read unavailable', () => [{ from: 
 
 // B站's history expires, so the extension keeps its own durable archive: the sync pulls the account's
 // lists in, and the merged record keeps the history playback while gaining the B站 action state.
-const archiveSync = await scenario('B站 列表 → 本地归档', () => [{ from: 0, to: 1, content: '第一句' }], {
-  settings: { notion: { enabled: false } },
-  archive: true,
-});
+// 本机回归时可用 E2E_SKIP_ARCHIVE=1 跳过（该场景依赖浏览器闹钟与多页轮询，最慢也最易受环境影响）。
+const archiveSync = process.env.E2E_SKIP_ARCHIVE === '1'
+  ? { archiveToast: 'skipped', archiveRecord: { archive: { origins: [] } }, archiveRecords: 0, archiveRows: [] }
+  : await scenario('B站 列表 → 本地归档', () => [{ from: 0, to: 1, content: '第一句' }], {
+      settings: { notion: { enabled: false } },
+      archive: true,
+    });
 
 // Re-running the Notion step for a video that is already a page must not create a second one.
 const duplicate = await scenario('re-push refused when the video is already in the library', () => [{ from: 0, to: 1, content: '第一句' }], {
@@ -639,6 +966,10 @@ const duplicate = await scenario('re-push refused when the video is already in t
 const ui = await uiSmoke();
 const viewer = await viewerSmoke();
 const history = await historySmoke();
+const youtubeNative = await scenarioYouTube({ potEnforced: false });
+const youtubeFallback = await scenarioYouTube({ potEnforced: true });
+const youtubePanel = await scenarioYouTube({ potEnforced: true, panelCapture: true });
+const youtube = { panel: youtubePanel, native: youtubeNative, fallback: youtubeFallback };
 
 const checks = [
   ['stable: real title captured (not the BV id)', stable.title === '端到端测试视频'],
@@ -698,10 +1029,10 @@ const checks = [
   ['dup: record points at the page already in the library', duplicate.notionUrl === 'https://www.notion.so/existing'],
   ['dup: step counts as done, not failed', duplicate.notionState === 'ok'],
 
-  ['ui: options page renders', ui.optionsBrand === 'BiliRecall' && ui.optionsTitle === 'BiliRecall · 历史记录与知识库'],
+  ['ui: options page renders', ui.optionsBrand === 'Recall' && ui.optionsTitle === 'Recall · 历史记录与知识库'],
   ['ui: global stat tiles removed', ui.statTiles === 0],
   ['ui: stylesheet applied (not unstyled)', ui.tokenApplied === true],
-  ['ui: popup renders', ui.popupBrand === 'BiliRecall'],
+  ['ui: popup renders', ui.popupBrand === 'Recall'],
 
   ['viewer: renders every subtitle cue', viewer.cueCount === 2 && viewer.firstCue === '夹具第一句'],
   ['viewer: shows the AI summary and its lists', viewer.summary?.includes('夹具摘要正文') && viewer.listItems === 2],
@@ -714,11 +1045,33 @@ const checks = [
   ['history: no uncaught error while rendering damaged records', history.errors.length === 0],
   ['history: the good record still renders', history.goodVisible === 1 && history.rows >= 3],
   ['history: a damaged record is not silently dropped', history.skipped === 0],
+
+  ['youtube: page hook captured identity, title and uploader', youtube.native.capturedMeta.site === 'youtube' && youtube.native.capturedMeta.title === '端到端 YouTube 视频' && youtube.native.capturedMeta.owner === 'E2E Channel'],
+  ['youtube: channel home url captured for the clickable owner link', youtube.native.capturedMeta.ownerUrl === 'https://www.youtube.com/@E2EChannel'],
+  ['youtube: watch history imported with yt-history origin', youtube.native.historyMeta.title === '历史里的 YouTube 视频' && youtube.native.historyMeta.owner === '历史频道' && youtube.native.historyMeta.origin === true],
+  ['youtube: history owner link and timings parsed', youtube.native.historyMeta.ownerUrl === 'https://www.youtube.com/@history-up' && youtube.native.historyMeta.duration === 201 && youtube.native.historyMeta.watchedAt > 0 && (youtube.native.historyMeta.cover ?? '').includes('i.ytimg.com')],
+  ['youtube: cover and duration came from the player response', (youtube.native.capturedMeta.cover ?? '').includes('i.ytimg.com') && youtube.native.capturedMeta.duration === 213],
+  ['youtube: record key is yt:<videoId>', youtube.native.key === YT_KEY],
+  ['youtube: like state captured from the page (likeStatusEntity)', youtube.native.liked === true && youtube.native.relationSource === 'page'],
+  ['youtube: auto language grabs the native-language default track', youtubeNativeOk(youtube.native)],
+  ['youtube: subtitle provenance is the youtube source tag', youtube.native.trackSource === 'youtube'],
+  ['youtube: subtitle survived POT-enforced timedtext via the transcript fallback', youtubeFallback.subtitleStep === 'ok' && youtubeFallback.trackLabel === '转录稿（面板）'],
+  ['youtube: native capture rescues gated videos; a single capture is trusted, replays never inflate counts', youtubePanel.rejectedBeforeCapture && youtubePanel.singleCaptureAccepted && youtubePanel.subtitleStep === 'ok' && youtubePanel.observations === 2],
+  ['youtube: transcript fetched twice and agreed', youtubeFallback.observations === 2 && youtubeFallback.plainText === '面板第一句\n面板第二句'],
 ];
 
-console.log(JSON.stringify({ stable, unstable, aiFailure, fullPipeline, noRelation, ui, viewer }, null, 2));
+function youtubeNativeOk(result) {
+  return result.subtitleStep === 'ok' && result.trackId === 'a.es' && result.trackLanguage === 'es' && result.observations === 2 && result.plainText === '原生第一句\n原生第二句';
+}
+
+console.log(JSON.stringify({ stable, unstable, aiFailure, fullPipeline, noRelation, ui, viewer, youtube }, null, 2));
 let failed = 0;
+const archiveSkipped = archiveSync.archiveToast === 'skipped';
 for (const [name, ok] of checks) {
+  if (archiveSkipped && name.startsWith('archive:')) {
+    console.log(`SKIP  ${name}（E2E_SKIP_ARCHIVE=1）`);
+    continue;
+  }
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
   if (!ok) failed += 1;
 }

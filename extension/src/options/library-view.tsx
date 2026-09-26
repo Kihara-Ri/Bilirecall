@@ -4,6 +4,13 @@ import { inLibrary } from '../lib/history';
 import { sendToBackground } from '../lib/messages';
 import { agentBrief, recordToMarkdown } from '../lib/export';
 import { downloadText } from '../lib/download';
+import { SiteMark } from '../lib/icons';
+
+/** UP主主页：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL。 */
+function ownerHomeUrl(record: VideoRecord): string | undefined {
+  if (record.site === 'youtube') return record.ownerUrl;
+  return record.ownerMid ? `https://space.bilibili.com/${record.ownerMid}` : undefined;
+}
 
 /** 只有收录的视频进入知识库，历史来源和同步技术标签不出现在这里。 */
 export function LibraryView({
@@ -71,7 +78,21 @@ export function LibraryView({
                 {record.title || record.bvid}
               </a>
               <p class="quiet">
-                {record.owner} · {record.subtitle ? '已有字幕' : '尚未获取字幕'}
+                <SiteMark site={record.site} size={12} />
+                {ownerHomeUrl(record) ? (
+                  <a
+                    class="owner-link"
+                    href={ownerHomeUrl(record)}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={record.site === 'youtube' ? `打开 ${record.owner} 的 YouTube 频道` : `打开 ${record.owner} 的 B站 主页`}
+                  >
+                    {record.owner}
+                  </a>
+                ) : (
+                  record.owner
+                )}{' '}
+                · {record.subtitle ? '已有字幕' : '尚未获取字幕'}
                 {record.analysis ? ' · 已有摘要' : ''}
                 {record.steps.notion.state === 'ok' ? ' · 已写入 Notion' : ''}
               </p>

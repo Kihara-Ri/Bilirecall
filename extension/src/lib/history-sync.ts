@@ -1,5 +1,6 @@
 import type { BiliClient, BiliListVideo, HistoryCursor, ListPage } from './bili';
-import { applyArchiveItem } from './archive';
+import type { YouTubeClient, YouTubeHistoryVideo } from './youtube';
+import { applyArchiveItem, applyYouTubeHistoryItem } from './archive';
 import { inLibrary } from './history';
 import { newRecord, type KeyValueStore, type Repository } from './store';
 import type { ActionState } from './types';
@@ -9,7 +10,9 @@ export const HISTORY_JOB_KEY = 'history-sync-job';
 export const SYNC_INTERVAL_MS = 300_000;
 /** 互动状态（赞/币/藏）的刷新周期：每次同步只补查比这更旧的记录，避免整库重刷拖慢历史对齐。 */
 export const RELATION_STALE_MS = 6 * 60 * 60 * 1000;
-type Phase = 'history' | 'likes' | 'favorites' | 'relations' | 'done';
+/** 每轮同步最多拉多少页 YouTube 历史（feed 首页 + browse 续页），防止首装一次拖回几千条。 */
+export const YOUTUBE_HISTORY_MAX_PAGES = 3;
+type Phase = 'yt-history' | 'history' | 'likes' | 'favorites' | 'relations' | 'done';
 export interface HistorySyncStatus {
   state: 'idle' | 'running' | 'error' | 'done';
   phase: Phase;
@@ -26,18 +29,23 @@ interface Job extends HistorySyncStatus {
   folder: number;
   relationKeys?: string[];
   relationIndex: number;
+  /** YouTube 历史续页游标与已拉页数。 */
+  ytContinuation?: string;
+  ytPages: number;
   startedAt: number;
   /** 上次失败的时刻，与 lastCompletedAt 共同决定自动重试的退避窗口。 */
   failedAt?: number;
 }
 type Client = Pick<BiliClient, 'nav' | 'historyPage' | 'likedPage' | 'favoriteFolders' | 'favoritePage' | 'view'>;
+type YouTubePages = Pick<YouTubeClient, 'historyPage'>;
 interface RelationSnapshot extends Pick<ActionState, 'like' | 'coin' | 'favorite'> {
   fetchedAt: number;
   warnings: string[];
 }
 const initial = (): Job => ({
   state: 'idle',
-  phase: 'history',
+  // YouTube 历史不需要 B站 登录态，放在最前面：只看 YouTube 的用户也能用历史同步。
+  phase: 'yt-history',
   count: 0,
   lastCompletedAt: 0,
   warnings: [],
@@ -45,6 +53,7 @@ const initial = (): Job => ({
   page: 1,
   folder: 0,
   relationIndex: 0,
+  ytPages: 0,
   startedAt: 0,
 });
 
@@ -57,6 +66,7 @@ export class HistorySync {
     private readonly client: Client,
     private readonly relation: (bvid: string, aid: number) => Promise<RelationSnapshot>,
     private readonly lock: <T>(key: string, fn: () => Promise<T>) => Promise<T> = (_key, fn) => fn(),
+    private readonly youtube?: YouTubePages,
   ) {}
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -101,11 +111,33 @@ export class HistorySync {
       const job = await this.job();
       if (job.state !== 'running') return job;
       try {
-        // 每一批校验登录和账号，避免休眠期间切号后把两个账号误合并。
-        const nav = await this.client.nav();
-        if (!nav.isLogin || !nav.mid) throw new Error('请先登录 B站，再重试');
-        if (job.mid && job.mid !== nav.mid) throw new Error('B站账号已切换，请切回原账号后重试');
-        job.mid = nav.mid;
+        // YouTube 历史不需要 B站 登录态；B站 阶段才校验登录和账号，避免休眠期间切号后误合并。
+        if (job.phase === 'yt-history') {
+          if (!this.youtube) {
+            job.phase = 'history';
+          } else {
+            // 与点赞/收藏同级：失败只留警告，不阻断本轮 B站 列表，也不算任务失败。
+            try {
+              const page = await this.youtube.historyPage(job.ytContinuation);
+              await this.mergeYouTube(page.items);
+              job.count += page.items.length;
+              job.ytPages += 1;
+              if (page.more && page.continuation && job.ytPages < YOUTUBE_HISTORY_MAX_PAGES) {
+                job.ytContinuation = page.continuation;
+              } else job.phase = 'history';
+            } catch (error) {
+              job.warnings.push(`YouTube 观看历史未更新：${error instanceof Error ? error.message : String(error)}`);
+              job.phase = 'history';
+            }
+          }
+        }
+        // 每一批校验登录和账号（B站 阶段）：避免休眠期间切号后把两个账号误合并。
+        if (job.phase !== 'yt-history') {
+          const nav = await this.client.nav();
+          if (!nav.isLogin || !nav.mid) throw new Error('请先登录 B站，再重试');
+          if (job.mid && job.mid !== nav.mid) throw new Error('B站账号已切换，请切回原账号后重试');
+          job.mid = nav.mid;
+        }
         if (job.phase === 'history') {
           const page = await this.client.historyPage(job.cursor);
           const known = new Set((await this.repo.list()).map((record) => `${record.bvid}:${record.cid}`));
@@ -194,6 +226,33 @@ export class HistorySync {
     job.page = 1;
     if (job.phase === 'likes') job.phase = 'favorites';
     else if (++job.folder >= (job.folders?.length ?? 0)) job.phase = 'relations';
+  }
+
+  /**
+   * YouTube 观看历史并入本地归档：与 B站 同样的「只做加法」语义。历史同步**不触发收录**，
+   * 记录的 library 边界与 B站 历史导入一致（有字幕/笔记才算知识）。
+   */
+  private async mergeYouTube(items: YouTubeHistoryVideo[]): Promise<void> {
+    for (const item of items) {
+      if (!/^[A-Za-z0-9_-]{11}$/.test(item.videoId)) continue;
+      const key = `yt:${item.videoId}`;
+      await this.lock(key, async () => {
+        const latest = await this.repo.get(key);
+        if (!latest && (await this.repo.wasRemoved(key))) return;
+        const record = latest ?? newRecord({
+          site: 'youtube',
+          bvid: item.videoId,
+          title: item.title,
+          owner: item.owner,
+          ownerUrl: item.ownerUrl,
+          cover: item.cover,
+          duration: item.duration,
+          url: `https://www.youtube.com/watch?v=${item.videoId}`,
+        });
+        record.library ??= { saved: latest ? inLibrary(latest) : false };
+        await this.repo.upsert(applyYouTubeHistoryItem(record, item));
+      });
+    }
   }
 
   private async merge(items: BiliListVideo[]): Promise<void> {

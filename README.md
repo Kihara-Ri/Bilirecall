@@ -1,6 +1,6 @@
-# BiliRecall · 把 B站 看过的视频沉淀成知识库
+# Recall · 把看过的视频沉淀成知识库
 
-你在 B站 **点赞 / 投币 / 收藏 / 分享** 过的视频，会自动变成本地可检索的知识：**字幕**（修好了「同一 BV/CID 每次抓到不同字幕」）、可选 **AI 摘要**、你自己的 **笔记**，以及一份人和 AI Agent 都能用的 **导出**。主实现是 Chrome 扩展（Manifest V3 + TypeScript + Preact），Notion 只是可选出口。
+你在 B站 **点赞 / 投币 / 收藏 / 分享** 过的视频，会自动变成本地可检索的知识：**字幕**（修好了「同一 BV/CID 每次抓到不同字幕」）、可选 **AI 摘要**、你自己的 **笔记**，以及一份人和 AI Agent 都能用的 **导出**。主实现是 Chrome 扩展（Manifest V3 + TypeScript + Preact），Notion 只是可选出口。**YouTube 视频也已支持**：打开 watch / shorts 页即可捕获视频与字幕（支持字幕端点回退与原生转录稿捕获），走同一条摘要 → 笔记 → 导出流水线，见[「YouTube 支持」](#youtube-支持)。
 
 - 安装、使用与界面说明：[`extension/README.md`](extension/README.md)
 - 字幕「同一 BV/CID 结果不一样」的完整根因调查、其他开发者的解法与实测证据：[`extension/docs/subtitle-instability.md`](extension/docs/subtitle-instability.md)
@@ -17,6 +17,15 @@
 ### 字幕：确定性选轨 + 一致读取
 
 见下文[「字幕一致性」](#字幕一致性为什么不会每次抓到不同的字幕)。这一块是项目的起点，也是唯一被反复修过的地方。
+
+### YouTube 支持
+
+- 打开 `www.youtube.com` 的 **watch / shorts** 页，扩展会从页面自己的播放器数据里捕获视频 ID、标题、频道、封面与字幕轨列表（与页面自身使用的数据同源，不另起请求）。**互动状态显示 YouTube 的喜欢 / 不喜欢**（读取自页面为你的账号渲染的状态与点赞按钮请求），不显示也不请求 B站 的点赞 / 投币 / 收藏。
+- **字幕默认抓原生语言**（`auto` 优先播放器默认轨）。先尝试 `timedtext`，空响应或 403 时回退到页内 / 后台 `get_transcript`；这两种回放也可能收到 400。遇到此情况，刷新视频页并打开简介里的「内容转文字／显示转录稿」，扩展会捕获页面原生响应。保留两次独立读取一致才保存：可切换字幕语言再切回；若页面复用缓存或只有一种语言，保持当前页，另开同一视频并打开面板，再重试字幕。来源标为「转录稿（页面捕获）」，语言不确定时不伪造语言标签。
+- 与 B站 相同的一致性要求：正文需**两次独立读取摘要一致**才落库；没有字幕轨的视频明确报「无字幕」，不猜。
+- **观看历史同样同步**：「更新历史」现在同时拉取 YouTube 的观看历史（`feed/history` 页面数据，浏览器登录了 YouTube 即可，无需 API 密钥），与 B站 历史一样只做加法并入本地归档；YouTube 只给「N 天前看过」的相对时间，本地保存近似观看时间。
+- 历史与知识库列表用**平台官方图标**（simple-icons）区分来源；UP主名称可点击，B站 进空间主页、YouTube 进频道页。
+- 记录复用同一条流水线（字幕 → AI 摘要 → Notion → 导出）；打开页面后点赞 / 点踩、写笔记或在面板点「收录」都会进入处理。YouTube 没有 B站 那样的观看历史 / 互动列表接口，所以不参与「更新历史」同步，互动状态列为「站点互动」。
 
 ### 可选 AI 摘要
 
@@ -92,7 +101,7 @@
 
 **方式一：直接下载安装（无需构建）**
 
-1. 从 [Releases](https://github.com/Kihara-Ri/Bilirecall/releases/latest) 下载最新的 `BiliRecall-v*.zip` 并解压；
+1. 从 [Releases](https://github.com/Kihara-Ri/Bilirecall/releases/latest) 下载最新的 `Recall-v*.zip` 并解压；
 2. Chrome 打开 `chrome://extensions`，开启右上角「开发者模式」；
 3. 点「加载已解压的扩展程序」，选择解压出来的 `bilirecall-x.y.z` 文件夹。
 
@@ -114,8 +123,10 @@ Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已�
 | --- | --- |
 | [`extension/README.md`](extension/README.md) | 安装、使用、界面、工作原理、权限 |
 | [`extension/docs/subtitle-instability.md`](extension/docs/subtitle-instability.md) | 字幕不一致的根因调查与各项目解法对照 |
+| [`extension/docs/youtube-integration.md`](extension/docs/youtube-integration.md) | YouTube 接入全程实录：问题清单、平台差异分析、四层字幕策略 |
 | [`extension/docs/history-workspace.md`](extension/docs/history-workspace.md) | 历史记录 / 知识库的归属与时间口径 |
 | [`extension/docs/privacy.md`](extension/docs/privacy.md) | 访问什么、发到哪里、怎么删除 |
+| [`extension/docs/store-listing.md`](extension/docs/store-listing.md) | Chrome Web Store 上架清单与后台文案 |
 | [`extension/docs/test-results.md`](extension/docs/test-results.md) | 逐轮验收记录与证据 |
 | [`extension/开发日志.md`](extension/开发日志.md) | 逐版本改动记录 |
 
@@ -128,7 +139,7 @@ npm run verify     # typecheck + vitest + build
 npm run e2e        # 真实浏览器加载 MV3 扩展的端到端测试
 ```
 
-发版：`npm run release -- --bump 1.2.0`（校验 → 打包 zip → 校验和 → 从开发日志生成说明 → 打 tag → 发布 GitHub Release，`--dry` 可预演）。
+发版：`npm run release -- --bump 1.2.0`（校验 → 打包 zip → 校验和 → 从开发日志生成说明 → 打 tag → 发布 GitHub Release，`--dry` 可预演）。Chrome Web Store 上传包与商店截图：`npm run store-zip` / `npm run store-shots`，见 [`extension/docs/store-listing.md`](extension/docs/store-listing.md)。
 
 CI（GitHub Actions）在 Node 22 上运行 `npm run verify`。
 

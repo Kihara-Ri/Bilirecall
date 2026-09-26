@@ -14,7 +14,33 @@ import type { HistorySyncStatus } from '../lib/history-sync';
 import { sendToBackground } from '../lib/messages';
 import { normalizeCoverUrl } from '../lib/media';
 import { safeClock, safeIso, safeStamp } from '../lib/time';
-import { LikeIcon, CoinIcon, FavoriteIcon } from '../lib/icons';
+import { DislikeIcon, LikeIcon, CoinIcon, FavoriteIcon, SiteMark } from '../lib/icons';
+
+/** UP主主页：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL。 */
+function ownerHomeUrl(record: VideoRecord): string | undefined {
+  if (record.site === 'youtube') return record.ownerUrl;
+  return record.ownerMid ? `https://space.bilibili.com/${record.ownerMid}` : undefined;
+}
+
+/** 站点 + UP主 名称行：名称可点击直接进入对方主页，后面接观看进度。 */
+function OwnerLine({ record, children }: { record: VideoRecord; children?: ComponentChildren }) {
+  const home = ownerHomeUrl(record);
+  const label = record.site === 'youtube' ? `打开 ${record.owner} 的 YouTube 频道` : `打开 ${record.owner} 的 B站 主页`;
+  return (
+    <p>
+      <SiteMark site={record.site} size={13} />
+      {home ? (
+        <a class="owner-link" href={home} target="_blank" rel="noreferrer" title={label} aria-label={label}>
+          {record.owner || '未知 UP主'}
+        </a>
+      ) : (
+        <span>{record.owner || '未知 UP主'}</span>
+      )}
+      <span class="meta-dot">·</span>
+      {children}
+    </p>
+  );
+}
 
 /**
  * 一条记录的数据坏了，也只牺牲这一行。以前渲染期抛一次错会让整棵视图停止更新 ——
@@ -218,15 +244,16 @@ export function HistoryView({ records, refresh, notify }: Props) {
                     <a class="video-title" href={playbackUrl(record)} target="_blank" rel="noreferrer">
                       {record.title || record.bvid}
                     </a>
-                    <p>
-                      {record.owner || '未知 UP主'}
-                      <span class="meta-dot">·</span>
-                      {progress}
-                    </p>
+                    <OwnerLine record={record}>{progress}</OwnerLine>
                     <div class="interaction-marks">
                       {interaction(record, 'like') === true && (
                         <span title="已点赞" aria-label="已点赞">
                           <LikeIcon on size={16} />
+                        </span>
+                      )}
+                      {record.actions.disliked && (
+                        <span title="已点踩（YouTube）" aria-label="已点踩">
+                          <DislikeIcon on size={16} />
                         </span>
                       )}
                       {interaction(record, 'coin') === true && (

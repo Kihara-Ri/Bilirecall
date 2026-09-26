@@ -1,5 +1,5 @@
-/** B站 image CDN hosts we accept for a cover reference. */
-const IMAGE_HOSTS = ['hdslb.com', 'bilibili.com', 'biliapi.net'];
+/** B站 与 YouTube 的图片 CDN hosts we accept for a cover reference. */
+const IMAGE_HOSTS = ['hdslb.com', 'bilibili.com', 'biliapi.net', 'ytimg.com'];
 
 /**
  * Notion fetches a page cover server-side, so the reference must be an absolute https URL.

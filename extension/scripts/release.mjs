@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
  * 一条命令发布：npm run release [-- --bump 1.2.0] [-- --notes 文件] [-- --dry]
  *
  * 步骤：工作区与登录态预检 → （可选 --bump：写 manifest 版本并提交）→ npm run verify
- * → 打包 dist 为 BiliRecall-v{version}.zip → 计算 SHA-256 → 生成发布说明
+ * → 打包 dist 为 Recall-v{version}.zip → 计算 SHA-256 → 生成发布说明
  * （--notes 缺省时取 开发日志.md 最新的「未发布」条目）→ 打 tag 并推送 → gh release create。
  * --dry 停在发布之前，只做预检、校验、打包与说明生成。
  */
@@ -63,7 +63,7 @@ if (bump) {
 
 const version = JSON.parse(await readFile(manifestPath, 'utf8')).version;
 const tag = `v${version}`;
-const zipPath = path.join(repo, `BiliRecall-v${version}.zip`);
+const zipPath = path.join(repo, `Recall-v${version}.zip`);
 
 const remoteTag = git(['ls-remote', '--tags', 'origin', tag], { capture: true }).trim();
 if (remoteTag && !dry) fail(`远端已存在 ${tag}：请先提升 manifest 里的 version（或用 --bump）`);
@@ -82,7 +82,7 @@ await rm(zipPath, { force: true });
 run('zip', ['-r', '-X', '-q', zipPath, path.basename(stage)], { cwd: os.tmpdir() });
 
 const digest = createHash('sha256').update(await readFile(zipPath)).digest('hex');
-console.log(`✓ 打包完成：BiliRecall-v${version}.zip（SHA-256 ${digest.slice(0, 12)}…）`);
+console.log(`✓ 打包完成：Recall-v${version}.zip（SHA-256 ${digest.slice(0, 12)}…）`);
 
 // ---------------------------------------------------------------- 发布说明
 
@@ -97,7 +97,7 @@ async function defaultNotes() {
   const highlight = headingMatch?.[1] ?? '';
   return {
     title: `v${version}${highlight ? ` · ${highlight}` : ''}`,
-    body: `${entry.replace(/^##[^\n]*\n/, '')}\n\n## 安装\n\n1. 下载下方的 \`BiliRecall-v${version}.zip\` 并解压\n2. Chrome 打开 \`chrome://extensions\`，开启右上角「开发者模式」\n3. 点「加载已解压的扩展程序」，选择解压出的 \`bilirecall-${version}\` 文件夹\n\n> Chrome 自 2014 年起禁止安装商店外的 \`.crx\` 单文件，「解压 + 加载已解压」是未上架扩展在 Chrome 上的唯一官方安装方式。\n\n## 校验\n\n\`\`\`\nSHA-256 (BiliRecall-v${version}.zip) = ${digest}\n\`\`\`\n`,
+    body: `${entry.replace(/^##[^\n]*\n/, '')}\n\n## 安装\n\n1. 下载下方的 \`Recall-v${version}.zip\` 并解压\n2. Chrome 打开 \`chrome://extensions\`，开启右上角「开发者模式」\n3. 点「加载已解压的扩展程序」，选择解压出的 \`bilirecall-${version}\` 文件夹\n\n> Chrome 自 2014 年起禁止安装商店外的 \`.crx\` 单文件，「解压 + 加载已解压」是未上架扩展在 Chrome 上的唯一官方安装方式。\n\n## 校验\n\n\`\`\`\nSHA-256 (Recall-v${version}.zip) = ${digest}\n\`\`\`\n`,
   };
 }
 

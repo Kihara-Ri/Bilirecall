@@ -21,6 +21,7 @@ const entries = [
   { entryPoints: [path.join(root, 'src/background/index.ts')], outfile: path.join(dist, 'background.js'), format: 'esm', platform: 'browser' },
   { entryPoints: [path.join(root, 'src/content/index.ts')], outfile: path.join(dist, 'content.js'), format: 'iife', platform: 'browser' },
   { entryPoints: [path.join(root, 'src/content/inject.ts')], outfile: path.join(dist, 'inject.js'), format: 'iife', platform: 'browser' },
+  { entryPoints: [path.join(root, 'src/content/yt-inject.ts')], outfile: path.join(dist, 'yt-inject.js'), format: 'iife', platform: 'browser' },
   { entryPoints: [path.join(root, 'src/popup/index.tsx')], outfile: path.join(dist, 'popup.js'), format: 'iife', platform: 'browser', jsx: 'automatic', jsxImportSource: 'preact' },
   { entryPoints: [path.join(root, 'src/options/index.tsx')], outfile: path.join(dist, 'options.js'), format: 'iife', platform: 'browser', jsx: 'automatic', jsxImportSource: 'preact' },
   { entryPoints: [path.join(root, 'src/viewer/index.tsx')], outfile: path.join(dist, 'viewer.js'), format: 'iife', platform: 'browser', jsx: 'automatic', jsxImportSource: 'preact' },

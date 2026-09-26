@@ -32,6 +32,22 @@
     }
   }
 
+  /**
+   * ISOLATED 桥在 document_idle 才注册监听，本脚本 document_start 就可能在跑；首屏观察
+   * 可能没人接。桥就绪后会发 replay 请求，这里把缓冲的最后一条观察重发一次（YouTube 侧
+   * 同一约定，见 yt-inject.ts）。重放都会过桥的 sanitizer，伪造 replay 不会注入任何数据。
+   */
+  const lastObservations: Record<string, unknown> = {};
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    if (event.source !== window) return;
+    const data = event.data as { source?: string; type?: string };
+    if (data?.source !== 'bilivault-bridge' || data.type !== 'replay') return;
+    for (const [type, payload] of Object.entries(lastObservations)) {
+      if (payload) post(type, payload);
+    }
+  });
+
   function tracksFromPlayer(data: any, endpoint: string) {
     const list = data?.subtitle?.subtitles;
     if (!Array.isArray(list)) return [];
@@ -57,7 +73,7 @@
     }
     const data = payload?.data;
     if (!data?.cid || !data?.aid) return;
-    post('page-snapshot', {
+    const observation = {
       identity: {
         bvid: String(data.bvid ?? ''),
         aid: Number(data.aid),
@@ -69,7 +85,9 @@
       endpoint,
       url: location.href,
       at: Date.now(),
-    });
+    };
+    lastObservations['page-snapshot'] = observation;
+    post('page-snapshot', observation);
   }
 
   /** `/x/web-interface/view/detail` wraps the payload in `View`. */
@@ -136,6 +154,7 @@
     const fingerprint = [video.identity.bvid, video.identity.cid, video.title, video.owner, video.cover].join('|');
     if (fingerprint === lastEmitted) return;
     lastEmitted = fingerprint;
+    lastObservations['page-video'] = video;
     post('page-video', video);
   }
 

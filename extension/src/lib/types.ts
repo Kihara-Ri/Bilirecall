@@ -10,22 +10,27 @@ export interface WatchStats {
 }
 
 /**
- * The four B站 actions this extension mirrors. Deliberately not a "score": it is a copy of
- * the state B站 itself shows on the video page, read back from B站's own API.
+ * The actions this extension mirrors. Deliberately not a "score": it is a copy of
+ * the state the site itself shows on the video page.
+ *  - B站：like/coin/favorite/share，读自 B站 API；
+ *  - YouTube：like/disliked，读自页面自身的互动状态（likeStatusEntity），YouTube 没有投币/收藏。
  */
 export interface ActionState {
   like: boolean;
-  /** Coins from the current account (0-2). */
+  /** Coins from the current account (0-2). Bilibili only. */
   coin: number;
   favorite: boolean;
   /** B站 has no per-user share-state API; this one is observed in the page and never inferred. */
   share: boolean;
+  /** YouTube only: the account's dislike state. Bilibili records never set it. */
+  disliked?: boolean;
 }
 
 /** Provenance of {@link ActionState}, so the UI can say where the state came from. */
 export interface RelationState {
   fetchedAt: number;
-  source: 'api' | 'local';
+  /** 'api' = B站 接口；'page' = YouTube 页面自身的互动状态；'local' = 只剩本机观察。 */
+  source: 'api' | 'page' | 'local';
   error?: string;
   warnings?: string[];
 }
@@ -35,7 +40,7 @@ export interface SubtitleTrackMeta {
   language: string;
   label: string;
   /** Where the track list came from. 'page' is the player's own response. */
-  source: 'page' | 'player-wbi' | 'proto';
+  source: 'page' | 'player-wbi' | 'proto' | 'youtube';
 }
 
 export interface SubtitleSegment {
@@ -110,6 +115,12 @@ export interface PipelineSteps {
 export interface VideoRecord {
   schemaVersion: number;
   key: string;
+  /**
+   * 来源站点。legacy 记录读取时默认 'bilibili'（见 store.normalizeRecord）。
+   * youtube 记录复用 `bvid` 槽位存 11 位 videoId（Notion 的「视频ID」列因此两种站点通用），
+   * aid/cid 恒为 0，key 前缀为 `yt:`。
+   */
+  site: 'bilibili' | 'youtube';
   bvid: string;
   aid: number;
   cid: number;
@@ -117,6 +128,8 @@ export interface VideoRecord {
   title: string;
   owner: string;
   ownerMid?: number;
+  /** UP主主页：B站 用 ownerMid 拼 space.bilibili.com；YouTube 存频道页 URL（来自页面捕获）。 */
+  ownerUrl?: string;
   cover?: string;
   category?: string;
   duration?: number;
@@ -136,12 +149,12 @@ export interface VideoRecord {
   analysis?: AnalysisResult;
   userNotes: UserNotes;
   /**
-   * 本地归档信息：这条记录出现在哪些 B站 列表里、最后一次看到的时间。B站 的历史记录会过期，
+   * 本地归档信息：这条记录出现在哪些站点列表里、最后一次看到的时间。B站 的历史记录会过期，
    * 本地这份记录不会因此消失（只会被标记）。
    */
   archive?: {
-    origins: Array<'history' | 'likes' | 'favorites' | 'page'>;
-    seenAt: Partial<Record<'history' | 'likes' | 'favorites', number>>;
+    origins: Array<'history' | 'likes' | 'favorites' | 'page' | 'yt-history'>;
+    seenAt: Partial<Record<'history' | 'likes' | 'favorites' | 'yt-history', number>>;
     archivedAt: number;
     droppedFromHistory?: boolean;
   };

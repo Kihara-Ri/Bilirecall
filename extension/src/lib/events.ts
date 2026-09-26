@@ -1,12 +1,13 @@
 import type { ActionState, WatchStats } from './types';
 
-export type ActionKind = 'like' | 'unlike' | 'coin' | 'favorite' | 'unfavorite' | 'share';
+export type ActionKind = 'like' | 'unlike' | 'coin' | 'favorite' | 'unfavorite' | 'share' | 'dislike';
 
 export interface ActionSignal {
   kind: ActionKind;
   endpoint: string;
   at: number;
   bvid?: string;
+  videoId?: string;
   active?: boolean;
   multiply?: number;
 }
@@ -44,7 +45,41 @@ const ROUTES: Array<{ path: string; match: (url: URL, body: URLSearchParams) => 
   },
 ];
 
+/**
+ * YouTube 的互动端点（InnerTube）。body 是 JSON：`{"context":…, "target":{"videoId":"…"}}`。
+ * removelike 不说明移除的是赞还是踩，applyAction 里把两者都清掉，等下一次页面状态读取纠正。
+ */
+const YOUTUBE_ROUTES: Array<{ path: string; kind: ActionKind }> = [
+  { path: '/youtubei/v1/like/like', kind: 'like' },
+  { path: '/youtubei/v1/like/dislike', kind: 'dislike' },
+  { path: '/youtubei/v1/like/removelike', kind: 'unlike' },
+];
+
+function classifyYouTube(rawUrl: string, rawBody: string | undefined): ActionSignal | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (!/(^|\.)youtube\.com$/i.test(url.hostname)) return null;
+  const route = YOUTUBE_ROUTES.find((r) => url.pathname === r.path);
+  if (!route) return null;
+  let videoId = '';
+  try {
+    const body = JSON.parse(rawBody ?? '{}') as { target?: { videoId?: unknown } };
+    if (typeof body.target?.videoId === 'string') videoId = body.target.videoId;
+  } catch {
+    /* 没有 body 或不是 JSON：仍然算一次对当前视频的操作（后台按当前页匹配） */
+  }
+  const signal: ActionSignal = { kind: route.kind, endpoint: route.kind, at: Date.now(), active: true };
+  if (videoId) signal.videoId = videoId;
+  return signal;
+}
+
 export function classifyAction(rawUrl: string, rawBody?: string): ActionSignal | null {
+  const youtube = classifyYouTube(rawUrl, rawBody);
+  if (youtube) return youtube;
   let url: URL;
   try {
     url = new URL(rawUrl, 'https://api.bilibili.com');
@@ -70,7 +105,7 @@ export function actionSucceeded(payload: unknown): boolean {
 }
 
 export function emptyActions(): ActionState {
-  return { like: false, coin: 0, favorite: false, share: false };
+  return { like: false, coin: 0, favorite: false, share: false, disliked: false };
 }
 
 export function emptyWatch(now = Date.now()): WatchStats {
@@ -82,9 +117,17 @@ export function applyAction(actions: ActionState, signal: ActionSignal): ActionS
   const next: ActionState = { ...actions };
   switch (signal.kind) {
     case 'like':
+      // 点「赞」会取消「踩」——YouTube 的按钮是互斥的；对 B站 记录 disliked 恒为 false，无影响。
       next.like = true;
+      next.disliked = false;
       break;
     case 'unlike':
+      // YouTube 的 removelike 不区分移除的是哪个；两个都清，等页面状态读取纠正。
+      next.like = false;
+      next.disliked = false;
+      break;
+    case 'dislike':
+      next.disliked = true;
       next.like = false;
       break;
     case 'coin':
@@ -107,12 +150,13 @@ export function applyAction(actions: ActionState, signal: ActionSignal): ActionS
 /** True once the user acted on the video at least once (this is the capture trigger). */
 export function hasAnyAction(actions: ActionState | undefined): boolean {
   if (!actions) return false;
-  return actions.like || actions.coin > 0 || actions.favorite || actions.share;
+  return actions.like || actions.coin > 0 || actions.favorite || actions.share || Boolean(actions.disliked);
 }
 
 export function describeActions(actions: ActionState): string[] {
   const parts: string[] = [];
   if (actions.like) parts.push('点赞');
+  if (actions.disliked) parts.push('不喜欢');
   if (actions.coin) parts.push(`投币×${actions.coin}`);
   if (actions.favorite) parts.push('收藏');
   if (actions.share) parts.push('分享');

@@ -1,5 +1,5 @@
 import { classifyAction, type ActionSignal, type ActionKind } from './events';
-import type { PageIdentity, PageSnapshotPayload, PageTrack, PageVideoPayload, WatchPayload } from './messages';
+import type { PanelTranscript, PageActionsPayload, PageIdentity, PageSnapshotPayload, PageTrack, PageTranscriptPayload, PageVideoPayload, WatchPayload } from './messages';
 
 /**
  * 页面桥接的输入校验。
@@ -24,8 +24,11 @@ export const MAX_TRACKS = 32;
 export const MAX_SECONDS = 172_800;
 
 const BVID = /^BV[0-9A-Za-z]{10}$/;
-const TRACK_SOURCES = ['page', 'player-wbi', 'proto'] as const;
-const ACTION_KINDS: ActionKind[] = ['like', 'unlike', 'coin', 'favorite', 'unfavorite', 'share'];
+/** YouTube 视频 ID：11 位，字母数字加 -/_（官方 ID 字符集，稳定不随地区变化）。 */
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const TRACK_SOURCES = ['page', 'player-wbi', 'proto', 'youtube'] as const;
+const ACTION_KINDS: ActionKind[] = ['like', 'unlike', 'coin', 'favorite', 'unfavorite', 'share', 'dislike'];
+const LIKE_STATUSES = ['LIKE', 'DISLIKE', 'INDIFFERENT'] as const;
 
 /**
  * 正整数（上限内）才认；'12' 这类字符串不认，避免把 `''` / `null` / `false` 当成 0。
@@ -56,17 +59,34 @@ function clampNumber(value: unknown, max: number): number {
  * 视频身份。PGC（番剧 / 课程）页面的播放器响应可能没有 bvid —— 这种记录会得到一个
  * `:cid` 的 key，既匹配不上 B站 列表，也没法写进 Notion（视频ID 是空的），
  * 所以宁可这一条不要，也不落垃圾数据。
+ *
+ * YouTube 分支同理：videoId 必须精确 11 位；`site` 缺省时按 bilibili 处理，
+ * 保证旧版 inject 脚本的消息形状依然可读。
  */
 export function validIdentity(raw: unknown): PageIdentity | null {
   const value = raw as Partial<PageIdentity> | null | undefined;
   if (!value || typeof value !== 'object') return null;
+  if (value.site === 'youtube') {
+    const videoId = typeof value.videoId === 'string' ? value.videoId.trim() : '';
+    if (!VIDEO_ID.test(videoId)) return null;
+    return { site: 'youtube', videoId };
+  }
   const bvid = typeof value.bvid === 'string' ? value.bvid.trim() : '';
   if (!BVID.test(bvid)) return null;
   const aid = positiveInt(value.aid);
   const cid = positiveInt(value.cid);
   if (aid === null || cid === null) return null;
   const page = value.page === undefined ? 1 : positiveInt(value.page, 100_000);
-  return { bvid, aid, cid, page: page ?? 1 };
+  return { site: 'bilibili', bvid, aid, cid, page: page ?? 1 };
+}
+
+/**
+ * 记录 key 的唯一实现（后台与 content 脚本各引一份，避免两侧漂移）：
+ * bilibili 沿用历史的 `bvid:cid`；youtube 用 `yt:` 前缀，与 bilibili 的 key 永不重叠。
+ */
+export function identityKeyOf(identity: PageIdentity): string {
+  if (identity.site === 'youtube') return `yt:${identity.videoId ?? ''}`;
+  return `${identity.bvid ?? ''}:${identity.cid ?? 0}`;
 }
 
 /** 字幕轨元数据：数量与字段都截断，URL 交给 chooseTrack 做主机白名单校验。 */
@@ -104,6 +124,7 @@ export function sanitizeSnapshot(raw: unknown): PageSnapshotPayload | null {
     tracks: sanitizeTracks(value.tracks),
     needLoginSubtitle: Boolean(value.needLoginSubtitle),
     endpoint: text(value.endpoint, MAX_TEXT) || 'page',
+    defaultTrackId: text(value.defaultTrackId, 64) || undefined,
     url: text(value.url, MAX_URL),
     at: optionalNumber(value.at, Number.MAX_SAFE_INTEGER) ?? Date.now(),
   };
@@ -123,12 +144,74 @@ export function sanitizeVideo(raw: unknown): PageVideoPayload | null {
     owner,
     // 新注册账号的 mid 同样可能超过 int32，与 aid/cid 用同一上限。
     ownerMid: optionalNumber(value.ownerMid, Number.MAX_SAFE_INTEGER),
+    ownerUrl: youtubePageUrl(value.ownerUrl),
     cover: text(value.cover, MAX_URL),
     category: text(value.category, MAX_TEXT),
     duration: optionalNumber(value.duration, MAX_SECONDS),
     pubdate: optionalNumber(value.pubdate, 4_102_444_800),
     description: text(value.description, MAX_DESCRIPTION),
     url: text(value.url, MAX_URL),
+    at: optionalNumber(value.at, Number.MAX_SAFE_INTEGER) ?? Date.now(),
+  };
+}
+
+/**
+ * UP主主页 URL 只认 YouTube 自家域的 https 地址：伪造的 ownerUrl 不能把「进入主页」变成
+ * 指向任意站点的链接（历史页里它是可点击的 <a>）。
+ */
+function youtubePageUrl(raw: unknown): string | undefined {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value || value.length > MAX_URL) return undefined;
+  const candidate = value.startsWith('/') ? `https://www.youtube.com${value}` : value;
+  if (!/^https:\/\//.test(candidate)) return undefined;
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'youtube.com' && host !== 'www.youtube.com' && host !== 'm.youtube.com') return undefined;
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * YouTube 转录稿续传参数：只收 11 位 videoId + 长度受限的 base64 参数与客户端上下文。
+ * params 是页面自己生成的 get_transcript 令牌，visitorData 是 ytcfg 的长版会话令牌
+ * （面板请求以 x-goog-visitor-id 头原样携带），后台只会原样回放给 youtube.com，不会据此
+ * 访问其它主机，所以按文本截断处理即可。
+ */
+export function sanitizeTranscript(raw: unknown): PageTranscriptPayload | null {
+  const value = raw as Partial<PageTranscriptPayload> | null | undefined;
+  if (!value || typeof value !== 'object') return null;
+  const videoId = typeof value.videoId === 'string' ? value.videoId.trim() : '';
+  if (!VIDEO_ID.test(videoId)) return null;
+  const params = text(value.params, 1024);
+  if (!params) return null;
+  return {
+    videoId,
+    params,
+    visitorData: text(value.visitorData, 2048) || undefined,
+    clientVersion: text(value.clientVersion, 64) || undefined,
+    hl: text(value.hl, 16) || undefined,
+    gl: text(value.gl, 16) || undefined,
+    at: optionalNumber(value.at, Number.MAX_SAFE_INTEGER) ?? Date.now(),
+  };
+}
+
+/**
+ * YouTube 页面自身渲染的互动状态。只认三个枚举值；伪造的 likeStatus 最多点亮一个图标，
+ * 不会触发任何外发。
+ */
+export function sanitizePageActions(raw: unknown): PageActionsPayload | null {
+  const value = raw as Partial<PageActionsPayload> | null | undefined;
+  if (!value || typeof value !== 'object') return null;
+  const videoId = typeof value.videoId === 'string' ? value.videoId.trim() : '';
+  if (!VIDEO_ID.test(videoId)) return null;
+  if (!LIKE_STATUSES.includes(value.likeStatus as (typeof LIKE_STATUSES)[number])) return null;
+  return {
+    videoId,
+    likeStatus: value.likeStatus as PageActionsPayload['likeStatus'],
     at: optionalNumber(value.at, Number.MAX_SAFE_INTEGER) ?? Date.now(),
   };
 }
@@ -178,6 +261,7 @@ export function sanitizeActionSignal(raw: unknown): ActionSignal | null {
   if (!ACTION_KINDS.includes(value.kind as ActionKind)) return null;
   const at = optionalNumber(value.at, Number.MAX_SAFE_INTEGER) ?? Date.now();
   const bvid = typeof value.bvid === 'string' && BVID.test(value.bvid) ? value.bvid : undefined;
+  const videoId = typeof value.videoId === 'string' && VIDEO_ID.test(value.videoId) ? value.videoId : undefined;
   const signal: ActionSignal = {
     kind: value.kind as ActionKind,
     endpoint: text(value.endpoint, MAX_TEXT),
@@ -185,8 +269,25 @@ export function sanitizeActionSignal(raw: unknown): ActionSignal | null {
     active: Boolean(value.active),
   };
   if (bvid) signal.bvid = bvid;
+  if (videoId) signal.videoId = videoId;
   if (typeof value.multiply === 'number' && Number.isFinite(value.multiply)) {
     signal.multiply = Math.min(2, Math.max(1, Math.trunc(value.multiply)));
   }
   return signal;
+}
+
+
+/** JSON 正文超限整条拒绝，不截断为半份字幕。缓存最多四次响应。 */
+export const MAX_TRANSCRIPT_BODY = 2 * 1024 * 1024;
+export function sanitizePanelTranscript(raw: unknown): PanelTranscript | null {
+  const value = raw as Partial<PanelTranscript> | null;
+  if (!value || typeof value !== 'object' || typeof value.videoId !== 'string' || !VIDEO_ID.test(value.videoId)) return null;
+  if (typeof value.requestId !== 'string' || !value.requestId || value.requestId.length > 100) return null;
+  if (typeof value.body !== 'string' || !value.body.trim() || value.body.length > MAX_TRANSCRIPT_BODY) return null;
+  return {
+    videoId: value.videoId,
+    requestId: value.requestId,
+    body: value.body,
+    kind: value.kind === 'timedtext' ? 'timedtext' : 'transcript',
+  };
 }

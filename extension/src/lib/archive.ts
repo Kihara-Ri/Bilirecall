@@ -1,13 +1,16 @@
 import type { BiliListSource, BiliListVideo } from './bili';
 import type { VideoRecord } from './types';
 
-/** 出现在本地归档里的来源。`page` 表示是你在 B站 页面上直接操作时被记录的。 */
-export type ArchiveOrigin = BiliListSource | 'page';
+/**
+ * 出现在本地归档里的来源。`page` 表示是你在 B站 页面上直接操作时被记录的；
+ * `yt-history` 表示来自 YouTube 的观看历史（feed/history）。
+ */
+export type ArchiveOrigin = BiliListSource | 'page' | 'yt-history';
 
 export interface ArchiveState {
   origins: ArchiveOrigin[];
-  /** 每个来源最后一次在 B站 列表里看到它的时间。 */
-  seenAt: Partial<Record<BiliListSource, number>>;
+  /** 每个来源最后一次在站点列表里看到它的时间。 */
+  seenAt: Partial<Record<BiliListSource | 'yt-history', number>>;
   /** 本地归档入库时间。 */
   archivedAt: number;
   /** B站 的历史记录已经不再返回它（B站 会清理历史），本地归档仍然保留。 */
@@ -81,6 +84,44 @@ export function applyArchiveItem(record: VideoRecord, item: BiliListVideo, now =
       origins: withOrigin(state, item.source),
       seenAt: { ...state.seenAt, [item.source]: now },
       droppedFromHistory: item.source === 'history' ? false : state.droppedFromHistory,
+    },
+  };
+}
+
+/**
+ * 把一条 **YouTube 观看历史**列表项并进本地记录。语义与 {@link applyArchiveItem} 对齐：
+ * **只做加法**，字幕、摘要、笔记、流程状态一律不动；站点说「看过」就补观看时间证据。
+ */
+export function applyYouTubeHistoryItem(
+  record: VideoRecord,
+  item: { videoId: string; title?: string; owner?: string; ownerUrl?: string; cover?: string; duration?: number; watchedAt?: number },
+  now = Date.now(),
+): VideoRecord {
+  const state = archiveOf(record);
+  const watchedAt = item.watchedAt ?? 0;
+  const played = hasPlayback(record.watched);
+  const base = withoutPlaceholderWatch(record);
+  const watched = watchedAt
+    ? {
+        ...base,
+        firstAt: played ? Math.min(base.firstAt || watchedAt, watchedAt) : watchedAt,
+        lastAt: played ? Math.max(base.lastAt || 0, watchedAt) : watchedAt,
+      }
+    : base;
+  return {
+    ...record,
+    title: keep(record.title, item.title),
+    owner: keep(record.owner, item.owner),
+    ownerUrl: record.ownerUrl ?? item.ownerUrl,
+    cover: keep(record.cover, item.cover),
+    duration: record.duration || item.duration || 0,
+    watched,
+    // YouTube 历史只有「看过」没有进度：位置恒为 0，界面如实显示「观看进度未知」。
+    history: watchedAt >= (record.history?.watchedAt ?? 0) ? { ...record.history, watchedAt, position: 0, finished: false } : record.history,
+    archive: {
+      ...state,
+      origins: withOrigin(state, 'yt-history'),
+      seenAt: { ...state.seenAt, 'yt-history': now },
     },
   };
 }
@@ -160,8 +201,8 @@ export function withoutPlaceholderWatch(record: VideoRecord): VideoRecord['watch
   return { ...record.watched, firstAt: 0, lastAt: 0 };
 }
 
-/** 这个时间是从哪来的，界面要如实写清楚（B站 不返回点赞 / 投币时间）。 */
-export type ActivitySource = 'watched' | 'history' | 'likes' | 'favorites' | 'recorded';
+/** 这个时间是从哪来的，界面要如实写清楚（B站 不返回点赞 / 投币时间，YouTube 历史只有相对时间）。 */
+export type ActivitySource = 'watched' | 'history' | 'yt-history' | 'likes' | 'favorites' | 'recorded';
 
 /**
  * 用户最近一次跟这条视频发生关系的时间。
@@ -176,6 +217,7 @@ export function activityAt(record: VideoRecord): number {
     record.watched?.lastAt ||
     record.watched?.firstAt ||
     seen.history ||
+    seen['yt-history'] ||
     seen.likes ||
     seen.favorites ||
     record.createdAt ||
@@ -187,6 +229,7 @@ export function activitySource(record: VideoRecord): ActivitySource {
   const seen = record.archive?.seenAt ?? {};
   if (record.watched?.lastAt || record.watched?.firstAt) return 'watched';
   if (seen.history) return 'history';
+  if (seen['yt-history']) return 'yt-history';
   if (seen.likes) return 'likes';
   if (seen.favorites) return 'favorites';
   return 'recorded';

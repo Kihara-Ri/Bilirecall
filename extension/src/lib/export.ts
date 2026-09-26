@@ -13,6 +13,8 @@ function yaml(record: VideoRecord): string {
   return [
     '---',
     `key: ${JSON.stringify(record.key)}`,
+    `site: ${JSON.stringify(record.site)}`,
+    // bvid 是「站点视频 ID」槽位：bilibili=BV 号，youtube=11 位 videoId。
     `bvid: ${JSON.stringify(record.bvid)}`,
     `cid: ${record.cid}`,
     `aid: ${record.aid}`,
@@ -71,7 +73,10 @@ export function recordToMarkdown(record: VideoRecord): string {
 export function recordToAgentJson(record: VideoRecord): Record<string, unknown> {
   return {
     key: record.key,
+    site: record.site,
     bvid: record.bvid,
+    // youtube 记录复用 bvid 槽位；显式给出语义正确的字段名，agent 不必了解这个内部约定。
+    ...(record.site === 'youtube' ? { video_id: record.bvid } : {}),
     aid: record.aid,
     cid: record.cid,
     url: record.url,
@@ -107,12 +112,12 @@ export function agentBrief(record: VideoRecord): string {
   const cover = normalizeCoverUrl(record.cover);
   const parts = [
     `# ${record.title}`,
-    `- 视频ID: ${record.bvid}${record.page > 1 ? ` (P${record.page})` : ''}`,
+    `- 视频ID: ${record.bvid}${record.site === 'bilibili' && record.page > 1 ? ` (P${record.page})` : ''}`,
     `- 链接: ${record.url}`,
     ...(cover ? [`- 封面: ${cover}`] : []),
     `- UP主: ${record.owner} | 分区: ${record.category ?? '未知'} | 时长: ${Math.round(record.duration ?? 0)}s`,
     ...(record.tags.length ? [`- 标签: ${record.tags.join(' / ')}`] : []),
-    `- B站操作: ${describeActions(record.actions).join(' / ') || '无'}`,
+    `- ${record.site === 'youtube' ? '站点互动' : 'B站操作'}: ${describeActions(record.actions).join(' / ') || '无'}`,
   ];
   if (record.analysis) {
     parts.push('', '## 摘要', record.analysis.summary);
@@ -136,7 +141,7 @@ export function recordsToJsonl(records: VideoRecord[]): string {
 }
 
 export function indexMarkdown(records: VideoRecord[]): string {
-  const lines = ['# BiliRecall 知识库索引', '', `共 ${records.length} 条记录。`, ''];
+  const lines = ['# Recall 知识库索引', '', `共 ${records.length} 条记录。`, ''];
   for (const record of [...records].sort((a, b) => b.updatedAt - a.updatedAt)) {
     const signals = [
       record.actions.like ? '👍' : '',

@@ -3,6 +3,7 @@ import {
   activityAt,
   activitySource,
   applyArchiveItem,
+  applyYouTubeHistoryItem,
   hasPlayback,
   archiveSummary,
   byActivityDesc,
@@ -236,5 +237,61 @@ describe('archiveSummary', () => {
     expect(summary.archived).toBe(1);
     expect(summary.dropped).toBe(1);
     expect(summary.byAction).toEqual({ liked: 1, coined: 1, faved: 1, shared: 0 });
+  });
+});
+
+describe('youtube history merge', () => {
+  const youtubeRecord = (videoId = 'dQw4w9WgXcQ'): VideoRecord =>
+    newRecord({ site: 'youtube', bvid: videoId, title: '', owner: '', url: `https://www.youtube.com/watch?v=${videoId}` });
+
+  it('imports a history item additively and records the yt-history origin', () => {
+    const watchedAt = Date.now() - 3 * DAY;
+    const merged = applyYouTubeHistoryItem(youtubeRecord(), {
+      videoId: 'dQw4w9WgXcQ',
+      title: '历史里的 YouTube 视频',
+      owner: 'E2E Channel',
+      ownerUrl: 'https://www.youtube.com/@e2e',
+      cover: 'https://i.ytimg.com/vi/x/hq720.jpg',
+      duration: 394,
+      watchedAt,
+    });
+    expect(merged.title).toBe('历史里的 YouTube 视频');
+    expect(merged.owner).toBe('E2E Channel');
+    expect(merged.ownerUrl).toBe('https://www.youtube.com/@e2e');
+    expect(merged.duration).toBe(394);
+    // 站点说「看过」就是观看证据：时间进 watched/history，活动时间用它而不是入库时间。
+    expect(merged.watched.lastAt).toBe(watchedAt);
+    expect(merged.history?.watchedAt).toBe(watchedAt);
+    expect(merged.archive?.origins).toContain('yt-history');
+    expect(activityAt(merged)).toBe(watchedAt);
+    expect(activitySource(merged)).toBe('watched');
+    // 历史同步不触发收录（与 B站 历史导入一致）。
+    expect(merged.library?.saved ?? false).toBe(false);
+  });
+
+  it('refreshes metadata but never clobbers knowledge when the same video is imported', () => {
+    const existing = youtubeRecord();
+    existing.title = '旧标题';
+    existing.subtitle = {
+      track: { id: 'a.es', language: 'es', label: 'Español', source: 'youtube' },
+      availableTracks: [],
+      segments: [{ from: 0, to: 1, content: '字幕' }],
+      plainText: '字幕',
+      digest: 'a'.repeat(64),
+      fetchedAt: 1,
+      observations: 2,
+      warnings: [],
+    };
+    // 元数据以站点列表为准（与 B站 applyArchiveItem 一致）；字幕/摘要/笔记一律不动。
+    const merged = applyYouTubeHistoryItem(existing, { videoId: 'dQw4w9WgXcQ', title: '列表标题', owner: '列表频道' });
+    expect(merged.title).toBe('列表标题');
+    expect(merged.subtitle?.plainText).toBe('字幕');
+  });
+
+  it('keeps the newer watch time instead of regressing', () => {
+    const now = Date.now();
+    const first = applyYouTubeHistoryItem(youtubeRecord(), { videoId: 'dQw4w9WgXcQ', title: 't', watchedAt: now - DAY });
+    const second = applyYouTubeHistoryItem(first, { videoId: 'dQw4w9WgXcQ', watchedAt: now - 2 * DAY });
+    expect(second.history?.watchedAt).toBe(now - DAY);
   });
 });

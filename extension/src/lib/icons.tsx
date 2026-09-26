@@ -1,4 +1,4 @@
-import { brandPath } from './brand-icons';
+import { brandPath, SITE_PATHS } from './brand-icons';
 
 /**
  * Three icon sources, all copied verbatim — nothing here is hand-drawn.
@@ -11,6 +11,7 @@ import { brandPath } from './brand-icons';
  *    background/border (see `.action.<kind>.on`) plus the title text — not by colour alone.
  * 2. **设置 / 刷新 / 记录** come from **Bootstrap Icons v1.11.3** (MIT), copied from
  *    `bootstrap-icons/icons/<name>.svg`.
+ * 3. **站点品牌图标**（B站 / YouTube）与 AI 提供商 logo 一样逐字取自公开图标库（见 brand-icons.ts）。
  */
 export interface ActionIconProps {
   on: boolean;
@@ -102,6 +103,23 @@ export function LikeIcon({ on, size }: ActionIconProps) {
   return biliGlyph(BILI_LIKE_VIEWBOX, BILI_LIKE, size, on);
 }
 
+/** YouTube 的「不喜欢」：没有官方字形可抄，复用点赞字形旋转 180°（同为实心拇指剪影）。 */
+export function DislikeIcon({ on, size }: ActionIconProps) {
+  return (
+    <svg
+      class="act-icon"
+      width={size ?? ACTION_SIZE}
+      height={size ?? ACTION_SIZE}
+      viewBox={BILI_LIKE_VIEWBOX}
+      aria-hidden="true"
+      fill="currentColor"
+      data-state={on ? 'on' : 'off'}
+    >
+      <path d={BILI_LIKE} transform="rotate(180 18 18)" fill-rule="evenodd" clip-rule="evenodd" />
+    </svg>
+  );
+}
+
 export function CoinIcon({ on, size }: ActionIconProps) {
   return biliGlyph(BILI_COIN_VIEWBOX, BILI_COIN, size, on);
 }
@@ -112,6 +130,27 @@ export function FavoriteIcon({ on, size }: ActionIconProps) {
 
 export function ShareIcon({ on, size }: ActionIconProps) {
   return biliGlyph(BILI_SHARE_VIEWBOX, BILI_SHARE, size, on);
+}
+
+/**
+ * 站点品牌图标（simple-icons 官方路径，见 brand-icons.ts）。历史 / 知识库 / 弹窗用它区分
+ * 记录来自 B站 还是 YouTube——不用形状近似的自绘图形，避免误读。
+ */
+export function SiteMark({ site, size = 14 }: { site: 'bilibili' | 'youtube'; size?: number }) {
+  const label = site === 'youtube' ? 'YouTube' : 'B站';
+  return (
+    <svg
+      class="site-mark"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-label={label}
+      role="img"
+      fill="currentColor"
+    >
+      <path d={SITE_PATHS[site]} />
+    </svg>
+  );
 }
 
 /** Settings: bootstrap `gear`. */

@@ -77,19 +77,38 @@ describe('store readiness', () => {
 
   it('keeps host permissions narrow', () => {
     const hosts = manifest.host_permissions as string[];
-    expect(hosts).toEqual(['https://*.bilibili.com/*', 'https://*.hdslb.com/*', 'https://api.notion.com/*']);
+    expect(hosts).toEqual([
+      'https://*.bilibili.com/*',
+      'https://*.hdslb.com/*',
+      'https://api.notion.com/*',
+      // YouTube 字幕捕获：innertube / timedtext / 转录稿都在 www.youtube.com 一个域上。
+      'https://www.youtube.com/*',
+    ]);
     for (const host of [...hosts, ...(manifest.optional_host_permissions as string[])]) {
       expect(host).not.toMatch(/<all_urls>|\*:\/\/\*\/\*/);
     }
   });
 
-  it('runs on the video pages only, and injects the hook in the page world', () => {
-    const [hook, content] = manifest.content_scripts;
-    expect(hook.world).toBe('MAIN');
-    expect(hook.js).toEqual(['inject.js']);
-    expect(hook.matches).toEqual(content.matches);
-    for (const match of content.matches as string[]) {
+  it('runs on the video pages only, and injects the hooks in the page world', () => {
+    const scripts = manifest.content_scripts as Array<{ matches: string[]; js: string[]; world?: string; run_at: string }>;
+    expect(scripts).toHaveLength(4);
+    // B站：MAIN hook + ISOLATED 桥，注入范围必须一一对应。
+    const [biliHook, biliBridge, ytHook, ytBridge] = scripts;
+    expect(biliHook.world).toBe('MAIN');
+    expect(biliHook.js).toEqual(['inject.js']);
+    expect(biliHook.matches).toEqual(biliBridge.matches);
+    for (const match of biliHook.matches) {
       expect(match).toMatch(/^https:\/\/www\.bilibili\.com\//);
+    }
+    // YouTube：同一套结构；hook 在 document_start 注入 MAIN world，桥在 document_idle。
+    expect(ytHook.world).toBe('MAIN');
+    expect(ytHook.run_at).toBe('document_start');
+    expect(ytHook.js).toEqual(['yt-inject.js']);
+    expect(ytHook.matches).toEqual(ytBridge.matches);
+    expect(ytBridge.run_at).toBe('document_idle');
+    expect(ytBridge.js).toEqual(['content.js']);
+    for (const match of ytHook.matches) {
+      expect(match).toMatch(/^https:\/\/www\.youtube\.com\/(watch|shorts)/);
     }
   });
 
@@ -104,7 +123,7 @@ describe('store readiness', () => {
 
   it('keeps the description inside the store limit and names the single purpose', () => {
     expect(manifest.description.length).toBeLessThanOrEqual(132);
-    expect(manifest.name).toContain('BiliRecall');
+    expect(manifest.name).toBe('Recall · 视频知识库');
   });
 
   it('loads no remote code and uses no eval', () => {

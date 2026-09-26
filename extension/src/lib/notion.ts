@@ -360,7 +360,7 @@ export function buildBlocks(record: VideoRecord): Block[] {
   }
 
   blocks.push(divider());
-  blocks.push(paragraph('由 BiliRecall 浏览器扩展自动生成 · 结构化数据可用于人和 AI 检索'));
+  blocks.push(paragraph('由 Recall 浏览器扩展自动生成 · 结构化数据可用于人和 AI 检索'));
   return blocks;
 }
 

@@ -67,6 +67,8 @@ export function historyGroups(
 
 /** 只使用确切位置恢复播放；累计观看时长不能作为当前位置。 */
 export function playbackUrl(record: VideoRecord): string {
+  // youtube 记录没有分 P 与 B站 t= 参数的语义，直接回 watch 页（bvid 槽位存的是 videoId）。
+  if (record.site === 'youtube') return `https://www.youtube.com/watch?v=${encodeURIComponent(record.bvid)}`;
   const url = new URL(`https://www.bilibili.com/video/${encodeURIComponent(record.bvid)}/`);
   if (record.page > 1) url.searchParams.set('p', String(record.page));
   if (record.history?.position && !record.history.finished)

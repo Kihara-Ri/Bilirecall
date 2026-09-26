@@ -2,13 +2,14 @@ import { archiveOf } from '../lib/archive';
 import { HistorySync } from '../lib/history-sync';
 import { inLibrary } from '../lib/history';
 import { BiliClient, type VideoInfo } from '../lib/bili';
-import { sanitizeActionSignal, sanitizeSnapshot, sanitizeVideo, sanitizeWatch } from '../lib/bridge';
+import { YouTubeClient, type TranscriptContext, type YouTubeVideoInfo } from '../lib/youtube';
+import { identityKeyOf, sanitizeActionSignal, sanitizePageActions, sanitizeSnapshot, sanitizeTranscript, sanitizeVideo, sanitizeWatch } from '../lib/bridge';
 import { applyAction, hasAnyAction, mergeWatch } from '../lib/events';
 import { createStatsReader } from '../lib/stats';
 import { watchChanged } from '../lib/watch';
 import type { Track } from '../lib/subtitle';
 import { BiliVaultError } from '../lib/errors';
-import { browserFetch } from '../lib/http';
+import { browserFetch, REQUEST_TIMEOUT_MS } from '../lib/http';
 import { normalizeCoverUrl } from '../lib/media';
 import { NotionClient, notionConfigured, reviewSchema } from '../lib/notion';
 import { pingAi, summarize } from '../lib/ai';
@@ -21,6 +22,7 @@ import type {
   BackgroundResult,
   ContentMessage,
   CurrentVideoState,
+  PanelTranscriptResponse,
   PageIdentity,
   PageSnapshotPayload,
   PageVideoPayload,
@@ -28,6 +30,8 @@ import type {
   PipelineStep,
   PipelineStepResult,
   RuntimeRequest,
+  TabRequest,
+  TabResponse,
 } from '../lib/messages';
 
 const ALARM = 'bilivault-queue';
@@ -35,15 +39,18 @@ const ALARM = 'bilivault-queue';
 const store = new ChromeStorageStore();
 const repo = new Repository(store);
 const bili = new BiliClient(browserFetch);
+const youtube = new YouTubeClient(browserFetch);
 
 const snapshots = new Map<number, PageSnapshotPayload>();
 const videos = new Map<number, PageVideoPayload>();
+/** videoId → 转录稿续传令牌（页面 hook 捕获），字幕步进时作为 timedtext 的回退。 */
+const transcripts = new Map<string, TranscriptContext>();
 const metadataAttempts = new Map<string, number>();
 const relationAttempts = new Map<string, number>();
 let processing = false;
 let loginState: { isLogin: boolean; checkedAt: number } | undefined;
 
-const keyOf = (identity: PageIdentity): string => `${identity.bvid}:${identity.cid}`;
+const keyOf = identityKeyOf;
 
 /**
  * Records are read-modify-written from several page events at once (a like and a share can
@@ -68,7 +75,7 @@ const historySync = new HistorySync(store, repo, bili, async (bvid, aid) => {
   // 互动状态无批量接口，逐项间隔限速；失败也不立刻并发重试。
   await new Promise(resolve => setTimeout(resolve, 350));
   return fetchActions(bvid, aid);
-}, withRecord);
+}, withRecord, youtube);
 let historyRunning = false;
 
 /**
@@ -114,7 +121,7 @@ class StepSkipped extends Error {}
 class StepBlocked extends Error {}
 
 function log(...args: unknown[]): void {
-  console.log('[BiliRecall]', ...args);
+  console.log('[Recall]', ...args);
 }
 
 /** Joins a Notion rich-text array into plain text (titles, headings). */
@@ -124,17 +131,26 @@ function textOf(richText: unknown): string {
 
 // ---------------------------------------------------------------- metadata
 
-function applyInfo(record: VideoRecord, info: VideoInfo): void {
+/** 两种站点信息源的公共形状：缺字段直接跳过，不写垃圾值。 */
+type InfoLike = Partial<Pick<VideoInfo, 'title' | 'owner' | 'ownerMid' | 'cover' | 'category' | 'duration' | 'pubdate' | 'description' | 'url'>> & { ownerUrl?: string };
+
+function applyInfo(record: VideoRecord, info: InfoLike): void {
   if (info.title) record.title = info.title;
   if (info.owner) record.owner = info.owner;
   if (info.ownerMid) record.ownerMid = info.ownerMid;
+  if (info.ownerUrl) record.ownerUrl = info.ownerUrl;
   const cover = normalizeCoverUrl(info.cover);
   if (cover) record.cover = cover;
   if (info.category) record.category = info.category;
   if (info.duration) record.duration = info.duration;
   if (info.pubdate) record.pubdate = info.pubdate;
   if (info.description) record.description = info.description;
-  record.url = `https://www.bilibili.com/video/${record.bvid}/${record.page > 1 ? `?p=${record.page}` : ''}`;
+  // B站 的 url 按身份重排；YouTube 的 url 来自页面捕获或 player 返回，只在缺失时补。
+  if (record.site === 'bilibili') {
+    record.url = `https://www.bilibili.com/video/${record.bvid}/${record.page > 1 ? `?p=${record.page}` : ''}`;
+  } else if (!record.url && info.url) {
+    record.url = info.url;
+  }
 }
 
 function infoFromRecord(record: VideoRecord): VideoInfo {
@@ -159,6 +175,22 @@ function infoFromRecord(record: VideoRecord): VideoInfo {
 
 /** Fetch title / UP主 from the API and store them. Never throws. */
 async function refreshVideoInfo(record: VideoRecord): Promise<VideoInfo> {
+  // YouTube 没有需要签名才能读的信息接口；元数据由页面 hook 提供，缺失时尽力用
+  // InnerTube player 兜底（带用户会话），仍失败就保留现状，等下一次页面捕获。
+  if (record.site === 'youtube') {
+    const last = metadataAttempts.get(record.key) ?? 0;
+    if (Date.now() - last < 60_000) return infoFromRecord(record);
+    metadataAttempts.set(record.key, Date.now());
+    try {
+      const { info } = await youtube.player(record.bvid);
+      applyInfo(record, info);
+      record.metadataError = undefined;
+    } catch (error) {
+      record.metadataError = message(error);
+      log('youtube player() failed for', record.bvid, record.metadataError);
+    }
+    return infoFromRecord(record);
+  }
   try {
     const info = await bili.view(record.bvid);
     applyInfo(record, info);
@@ -187,8 +219,11 @@ async function ensureMetadata(record: VideoRecord, options: { force?: boolean } 
  * *something* changed; the server is what we trust, so a like given on another device shows
  * up here too. Never throws: on failure the local observation is kept and `relation.error`
  * explains why.
+ *
+ * YouTube 记录没有账号级读取接口，互动状态由页面捕获（source: 'page'）维护，这里直接跳过。
  */
 async function refreshActions(record: VideoRecord, options: { force?: boolean } = {}): Promise<void> {
+  if (record.site !== 'bilibili') return;
   const last = relationAttempts.get(record.key) ?? 0;
   if (!options.force && Date.now() - last < 5_000) return;
   relationAttempts.set(record.key, Date.now());
@@ -222,20 +257,109 @@ async function setStep(record: VideoRecord, step: PipelineStep, next: StepState)
 
 function pageTracksFor(record: VideoRecord): Track[] | undefined {
   for (const snapshot of snapshots.values()) {
-    if (snapshot.identity.cid === record.cid && snapshot.tracks.length) return snapshot.tracks as Track[];
+    const identity = snapshot.identity;
+    const matches =
+      identity.site === 'youtube'
+        ? record.site === 'youtube' && identity.videoId === record.bvid
+        : record.site === 'bilibili' && identity.cid === record.cid;
+    if (matches && snapshot.tracks.length) return snapshot.tracks as Track[];
   }
   return undefined;
+}
+
+/** YouTube 记录的原生语言默认轨（auto 语言时优先），来自页面捕获的快照。 */
+function defaultTrackIdFor(record: VideoRecord): string | undefined {
+  for (const snapshot of snapshots.values()) {
+    const identity = snapshot.identity;
+    if (identity.site !== 'youtube' || record.site !== 'youtube' || identity.videoId !== record.bvid) continue;
+    if (snapshot.defaultTrackId) return snapshot.defaultTrackId;
+  }
+  return undefined;
+}
+
+/** 找到当前打开着这条 YouTube 视频的标签页（快照或元数据任一匹配即可）。 */
+function tabForYouTubeVideo(videoId: string): number | undefined {
+  for (const [tabId, snapshot] of snapshots) {
+    if (snapshot.identity.site === 'youtube' && snapshot.identity.videoId === videoId) return tabId;
+  }
+  for (const [tabId, video] of videos) {
+    if (video.identity.site === 'youtube' && video.identity.videoId === videoId) return tabId;
+  }
+  return undefined;
+}
+
+/**
+ * 页内代发通道：get_transcript 对请求发起方有环境门禁，SW 直连在部分环境被 400 拒绝，
+ * 内容脚本同源代发仍可能被拒，原生面板捕获另走读取通道。页面不在时返回 undefined，让客户端走 SW 直连。
+ */
+function pageFetchFor(record: VideoRecord): ((context: TranscriptContext) => Promise<string>) | undefined {
+  if (record.site !== 'youtube') return undefined;
+  const tabId = tabForYouTubeVideo(record.bvid);
+  if (tabId === undefined) return undefined;
+  return async (context: TranscriptContext) => {
+    const request: TabRequest = {
+      type: 'page-fetch-transcript',
+      videoId: record.bvid,
+      params: context.params,
+      visitorData: context.visitorData,
+      clientVersion: context.clientVersion,
+      hl: context.hl,
+      gl: context.gl,
+    };
+    const response = (await Promise.race([
+      chrome.tabs.sendMessage(tabId, request),
+      new Promise((_, reject) => setTimeout(() => reject(new BiliVaultError('页内转录稿请求超时')), REQUEST_TIMEOUT_MS)),
+    ])) as TabResponse;
+    if (!response?.ok) throw new BiliVaultError(`页内转录稿请求失败：${response?.error ?? '无响应'}`);
+    return response.text;
+  };
+}
+
+/** 从仍打开的页面读取响应缓冲，不依赖 SW 内存，休眠唤醒后仍可重试。 */
+async function panelTranscriptsFor(record: VideoRecord) {
+  if (record.site !== 'youtube') return [];
+  const tabs = await chrome.tabs.query({ url: ['https://www.youtube.com/*'] });
+  const captures = [];
+  for (const tab of tabs) {
+    if (tab.id === undefined || !tab.url) continue;
+    const url = new URL(tab.url);
+    const id = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/^\/shorts\/([A-Za-z0-9_-]{11})/)?.[1];
+    if (id !== record.bvid) continue;
+    try {
+      const response = await Promise.race([
+        chrome.tabs.sendMessage(tab.id, { type: 'page-read-transcripts', videoId: record.bvid } satisfies TabRequest),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
+      ]) as PanelTranscriptResponse;
+      if (response?.ok && Array.isArray(response.captures)) captures.push(...response.captures.slice(-4));
+    } catch { /* 旧内容脚本未注入时保留原有网络回退与刷新提示。 */ }
+  }
+  return captures;
 }
 
 async function runSubtitleStep(record: VideoRecord, settings: Settings): Promise<void> {
   await setStep(record, 'subtitle', { state: 'running', error: undefined });
   const info = await refreshVideoInfo(record);
-  const subtitle = await bili.resolveSubtitle(info, {
-    pageTracks: pageTracksFor(record),
+  const shared = {
     preferredLanguage: settings.subtitle.language,
     consensusReads: settings.subtitle.consensusReads,
     maxAttempts: settings.subtitle.maxAttempts,
-  });
+  };
+  const subtitle = record.site === 'youtube'
+    ? await youtube.resolveSubtitle(
+        { videoId: record.bvid, duration: record.duration },
+        {
+          ...shared,
+          panelTranscripts: await panelTranscriptsFor(record),
+          pageTracks: pageTracksFor(record),
+          defaultTrackId: defaultTrackIdFor(record),
+          transcript: transcripts.get(record.bvid),
+          pageFetch: pageFetchFor(record),
+        },
+      )
+    : await bili.resolveSubtitle(info, {
+        ...shared,
+        pageTracks: pageTracksFor(record),
+      });
   const changed = record.subtitle?.digest !== subtitle.digest;
   record.subtitle = subtitle;
   record.steps = {
@@ -335,7 +459,7 @@ async function runNotionStep(record: VideoRecord, settings: Settings): Promise<v
       .create({
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-        title: 'BiliRecall 已写入 Notion',
+        title: 'Recall 已写入 Notion',
         message: record.title.slice(0, 120),
       })
       .catch(() => undefined);
@@ -488,13 +612,16 @@ async function upsertSnapshotLocked(snapshot: PageSnapshotPayload, tabId?: numbe
   const video = tabId !== undefined ? videos.get(tabId) : undefined;
   const key = keyOf(snapshot.identity);
   const existing = await repo.get(key);
+  const youtube = snapshot.identity.site === 'youtube';
   const base =
     existing ??
     newRecord({
-      bvid: snapshot.identity.bvid,
-      aid: snapshot.identity.aid,
-      cid: snapshot.identity.cid,
-      page: snapshot.identity.page,
+      site: youtube ? 'youtube' : 'bilibili',
+      // youtube 记录复用 bvid 槽位存 videoId（见 VideoRecord 注释）。
+      bvid: youtube ? snapshot.identity.videoId! : snapshot.identity.bvid!,
+      aid: snapshot.identity.aid ?? 0,
+      cid: snapshot.identity.cid ?? 0,
+      page: snapshot.identity.page ?? 1,
       title: video?.title || '',
       owner: video?.owner || '',
       cover: video?.cover,
@@ -509,6 +636,7 @@ async function upsertSnapshotLocked(snapshot: PageSnapshotPayload, tabId?: numbe
     title: video?.title || base.title,
     owner: video?.owner || base.owner,
     ownerMid: video?.ownerMid ?? base.ownerMid,
+    ownerUrl: video?.ownerUrl ?? base.ownerUrl,
     cover: video?.cover || base.cover,
     category: video?.category || base.category,
     duration: video?.duration || base.duration,
@@ -540,10 +668,54 @@ async function handleContent(message: ContentMessage, sender: chrome.runtime.Mes
     if (!payload) return;
     if (tabId !== undefined) videos.set(tabId, payload);
     await upsertFromSnapshot(
-      { identity: payload.identity, tracks: [], needLoginSubtitle: false, endpoint: 'page', url: payload.url, at: payload.at },
+      {
+        identity: payload.identity,
+        tracks: [],
+        needLoginSubtitle: false,
+        endpoint: 'page',
+        url: payload.url,
+        at: payload.at,
+      },
       tabId,
     );
     return;
+  }
+
+  if (message.type === 'page-transcript') {
+    // 转录稿令牌与快照分开缓存：它随 next 请求到达，可能晚于 player 响应。
+    const payload = sanitizeTranscript(message.payload);
+    if (!payload) return;
+    transcripts.set(payload.videoId, { params: payload.params, visitorData: payload.visitorData, clientVersion: payload.clientVersion, hl: payload.hl, gl: payload.gl });
+    // 上限保护：伪造/陈旧的令牌不能把 SW 内存灌满。
+    if (transcripts.size > 50) {
+      const oldest = transcripts.keys().next().value;
+      if (oldest) transcripts.delete(oldest);
+    }
+    return;
+  }
+
+  if (message.type === 'page-actions') {
+    // YouTube 页面渲染的账号赞/踩状态：页面自己的会话，就是权威来源，不再另发 API。
+    const payload = sanitizePageActions(message.payload);
+    if (!payload) return;
+    const key = `yt:${payload.videoId}`;
+    return withRecord(key, async () => {
+      const record = await repo.get(key);
+      if (!record) return;
+      const next = {
+        ...record.actions,
+        like: payload.likeStatus === 'LIKE',
+        disliked: payload.likeStatus === 'DISLIKE',
+      };
+      const changed =
+        record.actions.like !== next.like ||
+        Boolean(record.actions.disliked) !== Boolean(next.disliked) ||
+        record.relation?.source !== 'page';
+      if (!changed) return;
+      record.actions = next;
+      record.relation = { fetchedAt: payload.at, source: 'page' };
+      await repo.upsert(record);
+    });
   }
 
   if (message.type === 'watch') {
@@ -558,11 +730,15 @@ async function handleContent(message: ContentMessage, sender: chrome.runtime.Mes
       ? { ...existing, watched: { ...existing.watched }, history: existing.history ? { ...existing.history } : undefined }
       : undefined;
     const video = tabId !== undefined ? videos.get(tabId) : undefined;
+    const youtube = payload.identity.site === 'youtube';
     const base =
       existing ??
       newRecord({
-        ...payload.identity,
-        page: payload.identity.page,
+        site: youtube ? 'youtube' : 'bilibili',
+        bvid: youtube ? payload.identity.videoId! : payload.identity.bvid!,
+        aid: payload.identity.aid ?? 0,
+        cid: payload.identity.cid ?? 0,
+        page: payload.identity.page ?? 1,
         title: video?.title || '',
         owner: video?.owner || '',
         url: payload.url,
@@ -578,6 +754,7 @@ async function handleContent(message: ContentMessage, sender: chrome.runtime.Mes
     if (video) {
       base.title = video.title || base.title;
       base.owner = video.owner || base.owner;
+      base.ownerUrl = video.ownerUrl || base.ownerUrl;
       base.cover = video.cover || base.cover;
       base.category = video.category || base.category;
       base.duration = video.duration || base.duration;
@@ -596,6 +773,18 @@ async function handleContent(message: ContentMessage, sender: chrome.runtime.Mes
   if (!signal) return;
   let record =
     tabId !== undefined && snapshots.get(tabId) ? await repo.get(keyOf(snapshots.get(tabId)!.identity)) : undefined;
+  // YouTube 的互动信号带 videoId；快照可能还没到（点击很快），按 ID 找记录最稳。
+  if (!record && signal.videoId) {
+    record = await repo.get(`yt:${signal.videoId}`);
+    // 信号也可以是建记录的触发器（首次点赞）：先落一条只有身份的记录，元数据随后由页面补齐。
+    if (!record) {
+      const created = await upsertFromSnapshot(
+        { identity: { site: 'youtube', videoId: signal.videoId }, tracks: [], needLoginSubtitle: false, endpoint: 'page', url: '', at: Date.now() },
+        tabId,
+      );
+      record = created;
+    }
+  }
   if (!record && signal.bvid) {
     const all = await repo.list();
     record = all.find((r) => r.bvid === signal.bvid);
@@ -627,15 +816,43 @@ async function currentTab(tabId?: number): Promise<chrome.tabs.Tab | undefined> 
   return tab;
 }
 
-async function bvidFromTab(tab?: chrome.tabs.Tab): Promise<string | undefined> {
-  if (!tab?.url) return undefined;
-  return tab.url.match(/BV[0-9A-Za-z]{10}/)?.[0];
+/** 从已落库的记录反推面板可用的身份。 */
+function identityOfRecord(record: VideoRecord): PageIdentity {
+  return record.site === 'youtube'
+    ? { site: 'youtube', videoId: record.bvid }
+    : { site: 'bilibili', bvid: record.bvid, aid: record.aid, cid: record.cid, page: record.page };
+}
+
+/**
+ * 页面 hook 没跑起来（扩展重装后未刷新页面）时的最后兜底：直接从标签页 URL 推身份。
+ * 只用来在归档里找回已有记录，不创建新记录。
+ */
+function identityFromTabUrl(url?: string): PageIdentity | undefined {
+  if (!url) return undefined;
+  const bvid = url.match(/BV[0-9A-Za-z]{10}/)?.[0];
+  if (bvid) return { site: 'bilibili', bvid, aid: 0, cid: 0, page: 1 };
+  if (/^https:\/\/www\.youtube\.com\/(watch|shorts)\//.test(url) || /^https:\/\/www\.youtube\.com\/watch\b/.test(url)) {
+    let videoId = '';
+    try {
+      videoId = new URL(url).searchParams.get('v') ?? '';
+    } catch {
+      videoId = '';
+    }
+    const shorts = url.match(/\/shorts\/([A-Za-z0-9_-]{11})/);
+    if (shorts) videoId = shorts[1];
+    if (/^[A-Za-z0-9_-]{11}$/.test(videoId)) return { site: 'youtube', videoId };
+  }
+  return undefined;
 }
 
 async function getCurrent(tabId?: number): Promise<CurrentVideoState> {
-  // The panel's account badge reads this. Without a probe here the first popup open would sit on
-  // "检测中" forever, because nothing else asks B站 until you touch a video.
-  if (!loginState || Date.now() - loginState.checkedAt > 60_000) {
+  const tab = await currentTab(tabId);
+  const snapshot = tab?.id !== undefined ? snapshots.get(tab.id) : undefined;
+  const video = tab?.id !== undefined ? videos.get(tab.id) : undefined;
+  const identity = snapshot?.identity ?? video?.identity ?? null;
+  // 面板的账号徽章读这个。YouTube 页面没有 B站 登录态可言，探针也不该为它发请求。
+  const onBilibili = identity?.site !== 'youtube';
+  if (onBilibili && (!loginState || Date.now() - loginState.checkedAt > 60_000)) {
     try {
       const nav = await bili.nav();
       loginState = { isLogin: nav.isLogin, checkedAt: Date.now() };
@@ -644,17 +861,16 @@ async function getCurrent(tabId?: number): Promise<CurrentVideoState> {
       loginState = { isLogin: false, checkedAt: Date.now() };
     }
   }
-  const tab = await currentTab(tabId);
-  const snapshot = tab?.id !== undefined ? snapshots.get(tab.id) : undefined;
-  const video = tab?.id !== undefined ? videos.get(tab.id) : undefined;
-  const identity = snapshot?.identity ?? video?.identity ?? null;
   if (!identity) {
-    const bvid = await bvidFromTab(tab);
-    if (bvid) {
-      const found = (await repo.list()).find((r) => r.bvid === bvid);
+    const guessed = identityFromTabUrl(tab?.url);
+    if (guessed) {
+      const found =
+        guessed.site === 'youtube'
+          ? await repo.get(`yt:${guessed.videoId}`)
+          : (await repo.list()).find((r) => r.bvid === guessed.bvid);
       if (found) {
         void refreshRecordLater(found.key, 'metadata');
-        return { identity: { bvid: found.bvid, aid: found.aid, cid: found.cid, page: found.page }, record: found, loginState };
+        return { identity: identityOfRecord(found), record: found, loginState };
       }
     }
     return { identity: null, record: null, loginState };
@@ -853,7 +1069,7 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
           body: JSON.stringify({
             type: 'test',
             at: Date.now(),
-            briefly: newest ? agentBrief(newest) : 'BiliRecall 测试消息：还没有记录时只发这一条',
+            briefly: newest ? agentBrief(newest) : 'Recall 测试消息：还没有记录时只发这一条',
           }),
           signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
         });
@@ -897,7 +1113,8 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
 
 chrome.runtime.onMessage.addListener((incoming: ContentMessage | RuntimeRequest, sender, sendResponse) => {
   const isContent =
-    ['page-snapshot', 'page-video', 'action', 'watch'].includes((incoming as { type: string }).type) && sender.tab !== undefined;
+    ['page-snapshot', 'page-video', 'page-transcript', 'page-actions', 'action', 'watch'].includes((incoming as { type: string }).type) &&
+    sender.tab !== undefined;
   if (isContent) {
     void handleContent(incoming as ContentMessage, sender)
       .then(() => sendResponse({ ok: true }))
