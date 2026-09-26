@@ -715,7 +715,10 @@ export function extractHistoryItems(data: unknown, now = Date.now()): YouTubeHis
     const record = node as Record<string, any>;
     const renderer = record.videoRenderer;
     if (renderer && typeof renderer === 'object' && typeof renderer.videoId === 'string' && VIDEO_ID_RE.test(renderer.videoId) && !seen.has(renderer.videoId)) {
-      const ownerRun = Array.isArray(renderer.ownerText?.runs) ? renderer.ownerText.runs[0] : undefined;
+      // 真实页面的署名随版位在 ownerText / shortBylineText / longBylineText 之间变化，逐个兜底。
+      const byline = [renderer.ownerText, renderer.shortBylineText, renderer.longBylineText]
+        .find((node) => Array.isArray(node?.runs) && node.runs.length);
+      const ownerRun = byline?.runs[0];
       const canonical = typeof ownerRun?.navigationEndpoint?.browseEndpoint?.canonicalBaseUrl === 'string'
         ? ownerRun.navigationEndpoint.browseEndpoint.canonicalBaseUrl
         : undefined;
@@ -730,7 +733,7 @@ export function extractHistoryItems(data: unknown, now = Date.now()): YouTubeHis
       items.push({
         videoId: renderer.videoId,
         title: textOf(renderer.title),
-        owner: (ownerRun?.text as string) ?? textOf(renderer.longBylineText) ?? '',
+        owner: String(ownerRun?.text ?? '') || textOf(renderer.longBylineText) || '',
         ownerUrl: normalizeOwnerUrl(canonical),
         cover: (() => {
           const thumbnails = Array.isArray(renderer.thumbnail?.thumbnails) ? renderer.thumbnail.thumbnails : [];

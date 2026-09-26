@@ -7,6 +7,7 @@ import {
   inLibrary,
   interaction,
   ownerHomeUrl,
+  ownerLinkTitle,
   playbackUrl,
   type HistoryFilter,
 } from '../lib/history';
@@ -20,7 +21,7 @@ import { DislikeIcon, LikeIcon, CoinIcon, FavoriteIcon, SiteMark } from '../lib/
 /** 站点 + UP主 名称行：名称可点击直接进入对方主页，后面接观看进度。 */
 function OwnerLine({ record, children }: { record: VideoRecord; children?: ComponentChildren }) {
   const home = ownerHomeUrl(record);
-  const label = record.site === 'youtube' ? `打开 ${record.owner} 的 YouTube 频道` : `打开 ${record.owner} 的 B站 主页`;
+  const label = ownerLinkTitle(record);
   return (
     <p>
       <SiteMark site={record.site} size={13} />

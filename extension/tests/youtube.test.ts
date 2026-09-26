@@ -246,6 +246,37 @@ describe('watch history (feed/history)', () => {
     expect(Math.abs((items[1].watchedAt ?? 0) - (now - 2 * 3_600_000))).toBeLessThan(1000);
   });
 
+  it('falls back to shortBylineText when ownerText is absent (real history pages vary)', () => {
+    const data = {
+      contents: [
+        {
+          sectionListRenderer: {
+            contents: [
+              {
+                itemSectionRenderer: {
+                  contents: [
+                    {
+                      videoRenderer: {
+                        videoId: 'dQw4w9WgXcQ',
+                        title: { runs: [{ text: 't' }] },
+                        shortBylineText: {
+                          runs: [{ text: '频道名', navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@via-short' } } }],
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const [item] = extractHistoryItems(data);
+    expect(item.owner).toBe('频道名');
+    expect(item.ownerUrl).toBe('https://www.youtube.com/@via-short');
+  });
+
   it('collects the continuation token for pagination', () => {
     expect(extractHistoryContinuation(historyData(true))).toBe('HISTORY-CONT');
     expect(extractHistoryContinuation(historyData(false))).toBe('');

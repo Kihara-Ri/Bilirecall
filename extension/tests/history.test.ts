@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { newRecord } from '../src/lib/store';
 import { makeInfo } from './helpers';
-import { historyTime, historyGroups, interaction, inLibrary, playbackUrl } from '../src/lib/history';
+import { historyTime, historyGroups, interaction, inLibrary, ownerHomeUrl, ownerLinkTitle, playbackUrl } from '../src/lib/history';
 import { applyArchiveItem, applyYouTubeHistoryItem } from '../src/lib/archive';
 
 describe('history presentation contract', () => {
@@ -44,6 +44,17 @@ describe('history presentation contract', () => {
     // 站点断言的「N 天前看过」就是观看证据，visits/maxProgressRatio 缺省不影响。
     expect(historyTime(merged)).toBe(merged.watched.lastAt);
     expect(merged.watched.lastAt).toBeGreaterThan(0);
+  });
+
+  it('keeps the youtube owner name clickable even when the channel url was never captured', () => {
+    // 回归：旧记录没有 ownerUrl 时渲染成纯文本（不可点、无悬停）。退化为站内搜索保证可点击，
+    // 标题如实说「搜索」而不是「频道」。
+    const yt = newRecord({ site: 'youtube', bvid: 'dQw4w9WgXcQ', title: 't', owner: 'Veritasium', url: 'u' });
+    expect(ownerHomeUrl(yt)).toBe(`https://www.youtube.com/results?search_query=${encodeURIComponent('Veritasium')}`);
+    expect(ownerLinkTitle(yt)).toBe('在 YouTube 搜索「Veritasium」');
+    yt.ownerUrl = 'https://www.youtube.com/@Veritasium';
+    expect(ownerHomeUrl(yt)).toBe('https://www.youtube.com/@Veritasium');
+    expect(ownerLinkTitle(yt)).toBe('打开 Veritasium 的 YouTube 频道');
   });
 
   it('tolerates a record whose nested objects are missing', () => {

@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { VideoRecord, Settings } from '../lib/types';
-import { inLibrary, ownerHomeUrl } from '../lib/history';
+import { inLibrary, ownerHomeUrl, ownerLinkTitle } from '../lib/history';
 import { sendToBackground } from '../lib/messages';
 import { agentBrief, recordToMarkdown } from '../lib/export';
 import { downloadText } from '../lib/download';
@@ -79,7 +79,7 @@ export function LibraryView({
                     href={ownerHomeUrl(record)}
                     target="_blank"
                     rel="noreferrer"
-                    title={record.site === 'youtube' ? `打开 ${record.owner} 的 YouTube 频道` : `打开 ${record.owner} 的 B站 主页`}
+                    title={ownerLinkTitle(record)}
                   >
                     {record.owner}
                   </a>

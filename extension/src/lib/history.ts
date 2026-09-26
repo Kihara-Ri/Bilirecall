@@ -18,10 +18,26 @@ export function historyTime(record: VideoRecord): number {
   );
 }
 
-/** UP主主页：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL（三处视图共用）。 */
+/**
+ * UP主主页（三处视图共用）：B站 用 ownerMid 拼空间主页；YouTube 用页面捕获的频道 URL。
+ * 旧记录可能没有 ownerUrl——退化为 YouTube 站内搜索，保证 UP主 名**始终可点击**，
+ * 下一次页面捕获 / 历史同步会用真实频道页覆盖（applyInfo / applyYouTubeHistoryItem 均只加不减）。
+ */
 export function ownerHomeUrl(record: VideoRecord): string | undefined {
-  if (record.site === 'youtube') return record.ownerUrl;
+  if (record.site === 'youtube') {
+    if (record.ownerUrl) return record.ownerUrl;
+    return record.owner ? `https://www.youtube.com/results?search_query=${encodeURIComponent(record.owner)}` : undefined;
+  }
   return record.ownerMid ? `https://space.bilibili.com/${record.ownerMid}` : undefined;
+}
+
+/** 悬停标题如实反映目标：有频道页说「打开频道」，退化为搜索就说「搜索」。 */
+export function ownerLinkTitle(record: VideoRecord): string {
+  const name = record.owner || '未知 UP主';
+  if (record.site === 'youtube') {
+    return record.ownerUrl ? `打开 ${name} 的 YouTube 频道` : `在 YouTube 搜索「${name}」`;
+  }
+  return `打开 ${name} 的 B站 主页`;
 }
 
 /** false 只用于经过 API 确认的否定状态；页面或列表观察到的正值仍有效。 */

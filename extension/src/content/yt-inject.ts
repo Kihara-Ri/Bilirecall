@@ -145,7 +145,11 @@ import { MAX_TRANSCRIPT_BODY } from '../lib/bridge';
       identity: { site: 'youtube', videoId: details.videoId },
       title: String(details.title ?? ''),
       owner: String(details.author ?? ''),
-      ownerUrl: typeof microformat?.ownerProfileUrl === 'string' ? microformat.ownerProfileUrl : undefined,
+      ownerUrl: typeof microformat?.ownerProfileUrl === 'string' && microformat.ownerProfileUrl
+        ? microformat.ownerProfileUrl
+        : typeof details.channelId === 'string' && details.channelId
+          ? `https://www.youtube.com/channel/${details.channelId}`
+          : undefined,
       cover: thumbnails.length ? String(thumbnails[thumbnails.length - 1]?.url ?? '') : '',
       duration: Number(details.lengthSeconds ?? 0) || 0,
       pubdate: Number.isFinite(publishDate) ? Math.round(publishDate / 1000) : undefined,

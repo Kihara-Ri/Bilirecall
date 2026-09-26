@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { agentBrief } from '../lib/export';
-import { ownerHomeUrl } from '../lib/history';
+import { ownerHomeUrl, ownerLinkTitle } from '../lib/history';
 import { analysisFresh, notionFresh, notionMissing } from '../lib/pipeline';
 import { sendToBackground } from '../lib/messages';
 import { downloadText } from '../lib/download';
@@ -500,11 +500,7 @@ export function Popup() {
                       href={ownerHomeUrl(record)}
                       target="_blank"
                       rel="noreferrer"
-                      title={
-                        record.site === 'youtube'
-                          ? `打开 ${record.owner} 的 YouTube 频道`
-                          : `打开 ${record.owner} 的 B站 主页`
-                      }
+                      title={ownerLinkTitle(record)}
                     >
                       {record.owner || '未知 UP主'}
                     </a>
