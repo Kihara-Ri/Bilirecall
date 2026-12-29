@@ -1,4 +1,4 @@
-import { AgentLink } from '../lib/agent-link';
+import { AgentLink, type AgentStatus } from '../lib/agent-link';
 import { runAgentTool } from '../lib/agent-tools';
 import { archiveOf } from '../lib/archive';
 import { HistorySync } from '../lib/history-sync';
@@ -128,6 +128,27 @@ async function syncAgent(): Promise<void> {
   agentLink.sync(enabled);
   if (!enabled) await chrome.alarms.clear(AGENT_ALARM);
   else if (!(await chrome.alarms.get(AGENT_ALARM))) await chrome.alarms.create(AGENT_ALARM, { periodInMinutes: 1 });
+}
+
+const REOPEN_KEY = 'recall-reopen-settings';
+/**
+ * 运行中才授予的 nativeMessaging，当前后台拿不到接口，只能重启扩展。
+ * 只在用户点开关或「重新连接」时做，闹钟和启动流程不会触发，所以不会循环重启。
+ */
+async function connectAgent(): Promise<AgentStatus> {
+  await syncAgent();
+  if (!agentLink.status().stale || !(await chrome.permissions.contains({ permissions: ['nativeMessaging'] })))
+    return agentLink.status();
+  await chrome.storage.local.set({ [REOPEN_KEY]: true });
+  // 先把回复发回设置页，再重启。
+  setTimeout(() => chrome.runtime.reload(), 200);
+  return { state: 'connecting' };
+}
+/** 重启会关掉设置页，起来后替用户打开。 */
+async function reopenSettings(): Promise<void> {
+  if (!(await chrome.storage.local.get(REOPEN_KEY))[REOPEN_KEY]) return;
+  await chrome.storage.local.remove(REOPEN_KEY);
+  await chrome.tabs.create({ url: chrome.runtime.getURL('options.html#settings') });
 }
 
 const BACKFILL_KEY = 'history-backfill';
@@ -1254,8 +1275,7 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
     case 'export-bundle':
       return { ok: true, data: buildBundle((await repo.list()).filter(inLibrary)) };
     case 'agent-connect':
-      await syncAgent();
-      return { ok: true, data: agentLink.status() };
+      return { ok: true, data: await connectAgent() };
     case 'agent-status':
       return { ok: true, data: agentLink.status() };
     case 'open-options':
@@ -1308,4 +1328,5 @@ chrome.runtime.onStartup.addListener(() => {
 void processQueue(1);
 void ensureHistoryTick();
 void syncAgent();
+void reopenSettings();
 void backfillOnce().catch((error) => log('backfill failed', message(error)));

@@ -73,6 +73,7 @@ describe('AgentLink', () => {
     const { link, runtime } = setup();
     delete runtime.connectNative;
     link.sync(true);
+    expect(link.status()).toMatchObject({ state: 'failed', stale: true });
     expect(link.status().error).toMatch(/权限/);
   });
 });

@@ -6,6 +6,8 @@ export interface AgentStatus {
   error?: string;
   /** Chrome 找不到连接程序：要先安装，重试没有用。 */
   missing?: boolean;
+  /** 这个后台进程里没有原生消息接口：授权是在它启动之后给的。 */
+  stale?: boolean;
 }
 type Answer = (tool: unknown, args: unknown) => Promise<unknown>;
 
@@ -33,9 +35,9 @@ export class AgentLink {
       return;
     }
     if (this.port) return;
-    // 没有授权时这个方法不存在。
+    // 没授权时这个方法不存在；后台启动之后才授权的，Chrome 也不会补上。
     if (typeof chrome.runtime.connectNative !== 'function') {
-      this.current = { state: 'failed', error: 'Chrome 还没有授予权限，请关掉再打开一次开关' };
+      this.current = { state: 'failed', error: 'Chrome 还没有授予权限，请关掉再打开一次开关', stale: true };
       return;
     }
     let port: chrome.runtime.Port;
