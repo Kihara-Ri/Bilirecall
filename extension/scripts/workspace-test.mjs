@@ -98,9 +98,9 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.history-row').length === 1);
   await page.getByRole('button', { name: '收录到知识库', exact: true }).first().click();
   await page.waitForSelector('.row-action.saved');
-  await page.getByRole('button', { name: '知识库', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '知识库' }).click();
   check('only explicit collection enters library', (await page.locator('.library-list > li').count()) === 1);
-  await page.getByRole('button', { name: '历史记录', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '历史记录' }).click();
   check('filters survive switching pages', (await page.getByRole('searchbox', { name: '搜索历史' }).inputValue()) === '历史视频 0');
   await page.getByRole('button', { name: '清除筛选', exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll('.history-row').length === 40);
@@ -114,13 +114,21 @@ try {
   check('destructive dialog focuses cancel', await page.evaluate(() => document.activeElement?.textContent === '取消'));
   await page.locator('.confirm-dialog').getByRole('button', { name: '移除', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.video-title')?.textContent === '历史视频 1');
-  await page.getByRole('button', { name: '知识库', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '知识库' }).click();
   check('history removal does not delete knowledge', (await page.locator('.library-list > li').count()) === 1);
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '设置' }).click();
   check('page is kept in the address', (await page.evaluate(() => location.hash)) === '#settings');
   check('single settings page has seven main sections', (await page.locator('.settings-section h2').count()) === 7);
   check('history backup actions are available', (await page.getByRole('button', { name: /^(导出完整历史|导入历史)$/ }).count()) === 2);
   check('advanced settings initially collapsed', (await page.locator('details.advanced[open]').count()) === 0);
+  const groups = page.getByRole('navigation', { name: '设置分组' }).getByRole('button');
+  check('settings groups are listed once each', (await groups.count()) === 8);
+  await groups.filter({ hasText: 'Notion' }).click();
+  await page.waitForFunction(() => document.querySelector('.settings-bar nav button.selected')?.textContent === 'Notion');
+  // 平滑滚动要一会儿才到位。
+  await page.waitForFunction(() => window.scrollY > 0);
+  check('jumping to a group highlights it', true);
+  await page.evaluate(() => window.scrollTo(0, 0));
   const agent = page.getByRole('switch', { name: /允许本机 AI 访问/ });
   const agentSaved = () => page.evaluate(() => Boolean(window.__seed.settings.agent?.enabled));
   check('agent access is off by default', !(await agent.isChecked()) && (await page.locator('.agent-status').count()) === 0);
@@ -237,7 +245,7 @@ try {
   for (const width of [1280, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
     for (const name of ['历史记录', '知识库', '设置']) {
-      await page.getByRole('button', { name, exact: true }).click();
+      await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name }).click();
       check(
         `${name} has no horizontal overflow at ${width}px`,
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
@@ -245,7 +253,7 @@ try {
     }
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole('button', { name: '历史记录', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '历史记录' }).click();
   await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-history.png') });
   await page.getByLabel('时间范围', { exact: true }).selectOption('custom');
   check('custom range reveals two dates', (await page.locator('.history-dates input[type=date]').count()) === 2);

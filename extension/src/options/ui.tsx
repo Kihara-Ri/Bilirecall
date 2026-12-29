@@ -122,6 +122,23 @@ export function LoadMore({ remaining, limit, more }: { remaining: number; limit:
   );
 }
 
+/** 首次读取时的占位行，形状与列表行一致。 */
+export function ListSkeleton({ label }: { label: string }) {
+  return (
+    <div class="list-skeleton" role="status" aria-label={label}>
+      {[0, 1, 2, 3].map((row) => (
+        <div key={row}>
+          <i class="bone cover" />
+          <span>
+            <i class="bone" style={{ width: `${72 - row * 8}%` }} />
+            <i class="bone" style={{ width: '28%' }} />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** 封面：加载失败时退回占位图标，不留裂图。 */
 export function Cover({ src, children }: { src?: string; children?: ComponentChildren }) {
   return (
@@ -135,6 +152,7 @@ export function Cover({ src, children }: { src?: string; children?: ComponentChi
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
+          onLoad={(event) => event.currentTarget.classList.add('loaded')}
           onError={(event) => {
             event.currentTarget.hidden = true;
           }}

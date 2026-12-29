@@ -6,7 +6,9 @@ import type { DeepPartial, Settings, VideoRecord } from '../lib/types';
 import { HistoryView } from './history-view';
 import { LibraryView } from './library-view';
 import { SettingsView } from './settings-view';
-import { ConfirmDialog, type Question } from './ui';
+import { ConfirmDialog, ListSkeleton, type Question } from './ui';
+import { SectionNav } from './section-nav';
+import { useLeaving } from '../lib/motion';
 import { tabFromHash, type WorkspaceTab as Tab } from '../lib/open-page';
 import { GearIcon, HistoryIcon, LibraryIcon } from '../lib/icons';
 
@@ -30,6 +32,7 @@ export function Options() {
   const current = useRef<Settings | null>(null);
   const [question, setQuestion] = useState<{ value: Question; resolve: (yes: boolean) => void } | null>(null);
   const ask = (value: Question) => new Promise<boolean>((resolve) => setQuestion({ value, resolve }));
+  const note = useLeaving(toast);
   function open(value: Tab) {
     // 页面写进地址：刷新后还在原处，浏览器的前进 / 后退也能用。
     if (tabFromHash(location.hash) !== value) location.hash = value;
@@ -133,29 +136,37 @@ export function Options() {
             {loadError} <button onClick={() => void load()}>重试</button>
           </div>
         )}
-        {tab === 'history' && !localLoaded && <p>正在读取本地历史…</p>}
-        {tab === 'history' && localLoaded && <HistoryView db={historyDb} records={records} refresh={refresh} notify={notify} ask={ask} />}
-        {tab === 'library' && settings && (
-          <LibraryView records={records} settings={settings} refresh={refresh} notify={notify} ask={ask} openHistory={() => open('history')} />
-        )}
-        {tab === 'settings' && settings && (
-          <div class="settings-page">
-            <div class={`save-status ${saveState}`} role="status">
-              {saveState === 'saving'
-                ? '正在保存…'
-                : saveState === 'saved'
-                  ? '已保存'
-                  : saveState === 'error'
-                    ? '保存失败'
-                    : '修改会自动保存'}
-              {saveState === 'error' && (
-                <button onClick={() => current.current && patch(current.current)}>重试保存</button>
-              )}
+        {/* 按页面换 key：切换时整页重新进场。 */}
+        <div class="page" key={tab}>
+          {tab === 'history' && !localLoaded && <ListSkeleton label="正在读取本地历史" />}
+          {tab === 'history' && localLoaded && <HistoryView db={historyDb} records={records} refresh={refresh} notify={notify} ask={ask} />}
+          {tab === 'library' && settings && (
+            <LibraryView records={records} settings={settings} refresh={refresh} notify={notify} ask={ask} openHistory={() => open('history')} />
+          )}
+          {tab === 'settings' && settings && (
+            <div class="settings-page">
+              <div class="page-heading">
+              <h1>设置</h1>
             </div>
-            <SettingsView db={historyDb} records={records} refresh={refresh} settings={settings} patch={patch} notify={notify} openHistory={() => open('history')} />
-          </div>
-        )}
-        {tab !== 'history' && !settings && !loadError && <p>正在加载…</p>}
+            <SectionNav>
+              <div class={`save-status ${saveState}`} role="status">
+                  {saveState === 'saving'
+                    ? '正在保存…'
+                    : saveState === 'saved'
+                      ? '已保存'
+                      : saveState === 'error'
+                        ? '保存失败'
+                        : '修改会自动保存'}
+                  {saveState === 'error' && (
+                    <button onClick={() => current.current && patch(current.current)}>重试保存</button>
+                  )}
+                </div>
+              </SectionNav>
+              <SettingsView db={historyDb} records={records} refresh={refresh} settings={settings} patch={patch} notify={notify} openHistory={() => open('history')} />
+            </div>
+          )}
+          {tab !== 'history' && !settings && !loadError && <ListSkeleton label="正在加载" />}
+        </div>
       </main>
       {question && (
         <ConfirmDialog
@@ -166,9 +177,9 @@ export function Options() {
           }}
         />
       )}
-      {toast && (
-        <div class={`workspace-toast ${toast.error ? 'error' : ''}`} role={toast.error ? 'alert' : 'status'}>
-          <span>{toast.text}</span>
+      {note.shown && (
+        <div class={`workspace-toast ${note.shown.error ? 'error' : ''} ${note.leaving ? 'leaving' : ''}`} role={note.shown.error ? 'alert' : 'status'}>
+          <span>{note.shown.text}</span>
           <button aria-label="关闭提示" onClick={() => setToast(null)}>
             ×
           </button>

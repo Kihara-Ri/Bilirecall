@@ -490,7 +490,7 @@ for (const scheme of ['light', 'dark']) {
   for (const testCase of cases) {
     const tabs = testCase.tabs.length ? testCase.tabs : [null];
     for (const tab of tabs) {
-      const page = await browser.newPage({ viewport: { width: testCase.label === 'popup' ? 396 : 1000, height: 900 } });
+      const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: testCase.label === 'popup' ? 396 : 1000, height: 900 } });
       await page.emulateMedia({ colorScheme: scheme });
       const [filePath, query] = testCase.file.split('?');
       await page.goto(

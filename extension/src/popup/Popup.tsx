@@ -7,6 +7,8 @@ import { sendToBackground } from '../lib/messages';
 import { downloadText } from '../lib/download';
 import { openWorkspace } from '../lib/open-page';
 import { historyAlert } from '../lib/history-alert';
+import { useLeaving } from '../lib/motion';
+import { PopupSkeleton, rememberHeight } from './skeleton';
 import type { HistorySyncStatus } from '../lib/history-sync';
 import { providerLabel } from '../lib/ai';
 import {
@@ -109,6 +111,8 @@ export function Popup() {
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'bad' } | null>(null);
 
+  const note = useLeaving(toast);
+  const root = useRef<HTMLDivElement>(null);
   // 通知现在是浮层：自动收掉，也可以点一下关掉。
   useEffect(() => {
     if (!toast) return;
@@ -305,8 +309,13 @@ export function Popup() {
       }`
     : '';
 
+  // 内容稳定下来后记住高度，下次打开按它占位。
+  useEffect(() => {
+    if (state) rememberHeight(root.current?.offsetHeight ?? 0);
+  });
+
   return (
-    <div class="popup">
+    <div class="popup" ref={root}>
       <header class="app-header">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true" />
@@ -343,9 +352,7 @@ export function Popup() {
           </button>
         )}
         {loading && !state ? (
-          <div class="empty">
-            <p class="empty-text">正在读取当前视频…</p>
-          </div>
+          <PopupSkeleton />
         ) : !record ? (
           <div class="empty">
             <div class="empty-icon">◎</div>
@@ -451,7 +458,9 @@ export function Popup() {
 
             <section class="card flow" data-state={flow!.state}>
               <div class="flow-head">
-                <strong role="status">{flow!.headline}</strong>
+                <strong role="status">
+                  <span class="swap" key={flow!.headline}>{flow!.headline}</span>
+                </strong>
                 <ul class="flow-steps" aria-label="各步骤状态">
                   {flow!.steps.map((item) => (
                     <li key={item.step} class={`flow-step ${item.state}`} title={`${item.label}：${FLOW_TEXT[item.state]}`}>
@@ -478,7 +487,7 @@ export function Popup() {
                     阅读全文
                   </button>
                 ) : (
-                  <button class="primary grow" disabled={busy !== null || working} onClick={() => void runStep()}>
+                  <button class={`primary grow ${working ? 'working' : ''}`} disabled={busy !== null || working} onClick={() => void runStep()}>
                     {working ? '整理中…' : flow!.state === 'error' ? '重试' : '整理视频'}
                   </button>
                 )}
@@ -559,7 +568,8 @@ export function Popup() {
                   ))}
                 </div>
                 {/* 占位提示覆盖在输入首行，不占独立空间；按当前分类判断，不能用笔记总数。 */}
-                <div class="note-input">
+                {/* 按分类换 key：切换时内容淡入，而不是原地跳字。 */}
+                <div class="note-input" key={field}>
                 {!noteValue && (
                   <p class="note-hint" aria-hidden="true">
                     <NotesIcon size={13} />
@@ -584,9 +594,9 @@ export function Popup() {
 
       </div>
 
-      {toast && (
-        <div class={`toast ${toast.tone}`} role="status" title="点一下关闭" onClick={() => setToast(null)}>
-          {toast.text}
+      {note.shown && (
+        <div class={`toast ${note.shown.tone} ${note.leaving ? 'leaving' : ''}`} role="status" title="点一下关闭" onClick={() => setToast(null)}>
+          {note.shown.text}
         </div>
       )}
     </div>

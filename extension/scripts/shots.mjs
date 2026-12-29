@@ -214,7 +214,7 @@ window.chrome = {
         case 'delete-record': { SEED.records=SEED.records.filter(record => record.key !== message.key); window.__touch(); return {ok:true}; }
         case 'stats': return { ok: true, data: SEED.stats };
         case 'list-records': return { ok: true, data: structuredClone(SEED.records) };
-        case 'get-current': return { ok: true, data: { identity: { bvid: SEED.records[IDX].bvid, aid: SEED.records[IDX].aid, cid: SEED.records[IDX].cid, page: 1 }, record: SEED.records[IDX], loginState: { isLogin: true, checkedAt: Date.now() } } };
+        case 'get-current': if (location.search.includes('slow=1')) await new Promise((r) => setTimeout(r, 4000)); return { ok: true, data: { identity: { bvid: SEED.records[IDX].bvid, aid: SEED.records[IDX].aid, cid: SEED.records[IDX].cid, page: 1 }, record: SEED.records[IDX], loginState: { isLogin: true, checkedAt: Date.now() } } };
         case 'refresh-actions': return { ok: true, data: SEED.records[IDX] };
         case 'get-record': {
           const url = new URL(location.href);
@@ -329,7 +329,7 @@ const shots = [
 
 for (const scheme of ['light', 'dark']) {
   for (const shot of shots) {
-    const page = await browser.newPage({ viewport: { width: shot.width, height: shot.height } });
+    const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: shot.width, height: shot.height } });
     await page.emulateMedia({ colorScheme: scheme });
     const [filePath, query] = shot.file.split('?');
     const pageUrl = pathToFileURL(path.join(outDir, filePath)).href + (query ? `?${query}` : '');
@@ -345,7 +345,7 @@ for (const scheme of ['light', 'dark']) {
 // Options tabs (light only) for layout review
 const tabs = ['library', 'settings'];
 for (const tab of tabs) {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 1000, height: 900 } });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(pathToFileURL(path.join(outDir, 'harness-options.html')).href, { waitUntil: 'load' });
   await page.waitForTimeout(300);

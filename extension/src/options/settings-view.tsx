@@ -235,9 +235,6 @@ export function SettingsView({
   }
   return (
     <section class="settings-view">
-      <div class="page-heading">
-        <h1>设置</h1>
-      </div>
       <section class="settings-section">
         <h2>历史记录</h2>
         <Toggle
