@@ -14,6 +14,7 @@ const dist = path.join(root, 'dist');
 const context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true, args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`] });
 let release;
 let syncing = false;
+let signedIn = true;
 let entered;
 let enteredPromise;
 const arm = () => { enteredPromise = new Promise(resolve => { entered = resolve; }); };
@@ -30,7 +31,7 @@ try {
     }
     if (syncing && url.hostname === 'api.bilibili.com') {
       let data = { list: [], medias: [] };
-      if (url.pathname.endsWith('/nav')) data = { isLogin: true, mid: 1 };
+      if (url.pathname.endsWith('/nav')) data = { isLogin: signedIn, mid: 1 };
       if (url.pathname.includes('history/cursor')) data = { list: [{ title: '旧观看记录', author_name: 'UP', view_at: 1700000000, progress: 10, duration: 100, history: { bvid: 'BVlegacy', cid: 45, oid: 1, business: 'archive', page: 1 } }], cursor: {} };
       if (url.pathname.includes('archive/relation')) data = { like: true, coin: 1, favorite: false };
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
@@ -130,6 +131,21 @@ try {
   const syncAll = await send({ type: 'sync-all' });
   assert.equal(syncAll.data?.queued, 0);
   console.log('PASS legacy history enrichment stays outside knowledge and sync-all');
+
+  // 登录失效要在图标上看得见，恢复后自动消失。
+  const badge = () => worker.evaluate(() => chrome.action.getBadgeText({}));
+  const waitForBadge = async (text) => {
+    for (let i = 0; i < 80 && (await badge()) !== text; i++) await page.waitForTimeout(250);
+    assert.equal(await badge(), text);
+  };
+  await waitForBadge('');
+  signedIn = false;
+  await send({ type: 'sync-bilibili', force: true });
+  await waitForBadge('!');
+  signedIn = true;
+  await send({ type: 'sync-bilibili', force: true });
+  await waitForBadge('');
+  console.log('PASS a broken history update shows on the toolbar icon until it recovers');
   assert.deepEqual(failures, []);
 } finally {
   release?.();

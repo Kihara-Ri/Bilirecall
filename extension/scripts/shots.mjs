@@ -177,6 +177,8 @@ if (PARAMS.get('ai')) SEED.settings.ai.baseUrl = PARAMS.get('ai');
 // webhook=<url> renders the 更多 section with the webhook enabled (permission-path check).
 if (PARAMS.get('webhook')) SEED.settings.webhook = { enabled: true, url: PARAMS.get('webhook') };
 // 记录界面到底申请了哪些 origin：主机权限只声明了 https 通配与 localhost，没声明就静默返回 false。
+// alert=1：历史更新因登录失效而中断。
+if (PARAMS.get('alert')) window.__syncStatus = { state:'error',phase:'history',count:0,lastCompletedAt:1,error:'请先登录 B站，再重试',failing:{ since:1,error:'请先登录 B站，再重试' },warnings:[] };
 window.__permRequests = [];
 window.__permGranted = [];
 window.chrome = {

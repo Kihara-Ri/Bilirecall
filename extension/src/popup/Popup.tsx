@@ -6,6 +6,8 @@ import { notionMissing } from '../lib/pipeline';
 import { sendToBackground } from '../lib/messages';
 import { downloadText } from '../lib/download';
 import { openWorkspace } from '../lib/open-page';
+import { historyAlert } from '../lib/history-alert';
+import type { HistorySyncStatus } from '../lib/history-sync';
 import { providerLabel } from '../lib/ai';
 import {
   CoinIcon,
@@ -114,6 +116,16 @@ export function Popup() {
     return () => window.clearTimeout(timer);
   }, [toast]);
   const [loading, setLoading] = useState(true);
+  const [alert, setAlert] = useState<string>();
+  // 与图标角标同一判断：点开弹窗就能看到角标在说什么。
+  useEffect(() => {
+    void Promise.all([
+      sendToBackground<HistorySyncStatus>({ type: 'history-status' }),
+      sendToBackground<Settings>({ type: 'get-settings' }),
+    ]).then(([status, conf]) => {
+      if (status.data && conf.data) setAlert(historyAlert(status.data, conf.data.general.autoUpdateHistory));
+    });
+  }, []);
   const [actionsSyncedFor, setActionsSyncedFor] = useState('');
 
   async function refresh() {
@@ -321,6 +333,13 @@ export function Popup() {
       </header>
 
       <div class="stack">
+        {alert && (
+          <button class="history-alert" onClick={() => void openWorkspace('history')}>
+            <i class="dot bad" />
+            <span>{alert}</span>
+            <strong>去处理</strong>
+          </button>
+        )}
         {loading && !state ? (
           <div class="empty">
             <p class="empty-text">正在读取当前视频…</p>

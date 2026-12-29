@@ -88,8 +88,9 @@ function fromItem(item: HistoryItem & { content_key: string }, id: string, recor
     id,
     kind: item.business,
     bvid: item.bvid,
-    title: item.title,
-    owner: item.author_name,
+    // 刚打开页面时标题可能还没拿到，用本机记录补上。
+    title: item.title || record?.title || '',
+    owner: item.author_name || record?.owner || '',
     ownerUrl: item.author_mid ? `https://space.bilibili.com/${item.author_mid}` : undefined,
     cover: item.cover,
     duration: item.duration,

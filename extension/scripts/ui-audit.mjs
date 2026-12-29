@@ -278,6 +278,16 @@ const cases = [
     ],
   },
   {
+    // 历史更新中断：弹窗要说清原因，并且仍放得下。
+    file: 'harness-popup.html?alert=1',
+    label: 'popup/history-alert',
+    tabs: [null],
+    before: async (page) => {
+      await page.getByRole('button', { name: /历史没有在更新.*去处理/ }).waitFor({ timeout: 3000 });
+    },
+    expect: (r) => [r.rendered.popupOverflow === 0 ? '' : `panel needs ${r.rendered.popupOverflow}px of scrolling`],
+  },
+  {
     file: 'harness-popup.html?idx=1',
     label: 'popup/running',
     tabs: [null],

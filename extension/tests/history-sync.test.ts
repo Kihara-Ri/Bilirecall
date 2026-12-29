@@ -105,6 +105,22 @@ describe('persistent history jobs', () => {
     expect(await f.repo.queue()).toEqual([]);
     expect((await resumed.start(false)).state).toBe('done');
   });
+  it('remembers when updates started failing across retries, and forgets it after a success', async () => {
+    const f = fixture();
+    const job = f.create();
+    f.client.nav.mockResolvedValue({ isLogin: false, mid: 0, imgUrl: '', subUrl: '' });
+    await job.start();
+    const first = await finish(job);
+    expect(first.failing?.since).toBeGreaterThan(0);
+    const retried = await job.start(true);
+    expect(retried).toMatchObject({ state: 'running', failing: first.failing });
+    expect((await finish(job)).failing?.since).toBe(first.failing?.since);
+    f.client.nav.mockResolvedValue({ isLogin: true, mid: 1, imgUrl: '', subUrl: '' });
+    await job.start(true);
+    const done = await finish(job);
+    expect(done.state).toBe('done');
+    expect(done.failing).toBeUndefined();
+  });
   it('retains local data on login failure and resumes on explicit retry', async () => {
     const f = fixture();
     const job = f.create();

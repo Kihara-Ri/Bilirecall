@@ -1,6 +1,8 @@
 import { archiveOf } from '../lib/archive';
 import { HistorySync } from '../lib/history-sync';
 import { HistoryDb, type HistoryItem } from '../lib/history-db';
+import { historyAlert } from '../lib/history-alert';
+import { backfillHistory, localItem } from '../lib/local-history';
 import { historyTime, inLibrary } from '../lib/history';
 import { BiliClient, type VideoInfo } from '../lib/bili';
 import { YouTubeClient, type TranscriptContext, type YouTubeVideoInfo } from '../lib/youtube';
@@ -93,7 +95,28 @@ async function runHistoryBatches(): Promise<void> {
       if (status.state !== 'running') break;
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
-  } finally { historyRunning = false; }
+  } finally {
+    historyRunning = false;
+    await refreshAlert();
+  }
+}
+
+/** 图标角标是唯一不用打开 Recall 就能看到的提醒：更新断了好几天却没人发现，过期的历史就补不回来了。 */
+async function refreshAlert(): Promise<void> {
+  const alert = historyAlert(await historySync.status(), (await repo.getSettings()).general.autoUpdateHistory);
+  await chrome.action.setBadgeText({ text: alert ? '!' : '' });
+  if (alert) await chrome.action.setBadgeBackgroundColor({ color: '#d03050' });
+  await chrome.action.setTitle({ title: alert ? `Recall：${alert}` : 'Recall' });
+}
+
+const BACKFILL_KEY = 'history-backfill';
+/** 升级后只做一次；中途失败不留标记，下次启动重来，合并是幂等的。 */
+async function backfillOnce(): Promise<void> {
+  if ((await store.get([BACKFILL_KEY]))[BACKFILL_KEY]) return;
+  const added = await backfillHistory(historyDb, await repo.list());
+  await store.set({ [BACKFILL_KEY]: { at: Date.now(), added } });
+  if (added) await repo.touch();
+  log(`backfilled ${added} viewings`);
 }
 
 /**
@@ -130,6 +153,13 @@ async function hideRecord(key: string): Promise<void> {
     };
     await repo.upsert(record);
   });
+}
+
+/** 本机记录里这个视频最近一次观看的时间（秒）。 */
+async function localThrough(bvid: string): Promise<number> {
+  if (!bvid) return 0;
+  const records = (await repo.list()).filter((record) => record.site !== 'youtube' && record.bvid === bvid);
+  return Math.floor(Math.max(0, ...records.map(historyTime)) / 1000);
 }
 
 async function hideRecords(bvid: string): Promise<void> {
@@ -830,6 +860,10 @@ async function handleContent(message: ContentMessage, sender: chrome.runtime.Mes
     // 暂停 / 后台标签页的重复心跳不写库：否则界面轮询的归档版本号每 10 秒被顶一次，
     // 打开管理页时就会跟着重读整份归档。元数据还没补齐时照旧走下面的补全。
     if (previous && hasMetadata(base) && !watchChanged(previous, base)) return;
+    // 当场进完整历史，不等 B站 同步：未登录、B站 暂停了历史记录或同步失败时也不会漏。
+    // 先于 upsert：界面靠归档版本号刷新，版本变化时历史库里必须已经有这条。
+    const viewing = payload.position === undefined ? null : localItem(base, Math.min(payload.at, Date.now()));
+    if (viewing) await historyDb.observe(viewing).catch((error) => log('local history not saved', String(error)));
     const saved = await repo.upsert(base);
     if (!hasMetadata(saved)) void refreshRecordLater(saved.key, 'metadata');
     });
@@ -1054,7 +1088,7 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
     case 'hide-history': {
       const item = request.contentKey ? await historyDb.item(request.contentKey) : undefined;
       if (item) {
-        await historyDb.removeContent(item.content_key);
+        await historyDb.removeContent(item.content_key, Date.now(), await localThrough(item.bvid));
         await hideRecords(item.bvid);
       } else if (request.key) await hideRecord(request.key);
       else return { ok: false, error: '记录不存在' };
@@ -1245,3 +1279,4 @@ chrome.runtime.onStartup.addListener(() => {
 
 void processQueue(1);
 void ensureHistoryTick();
+void backfillOnce().catch((error) => log('backfill failed', message(error)));

@@ -98,6 +98,7 @@ Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已�
 
 - **完整历史**：视频、番剧、直播、专栏、课程全部保存，并记录每次观看。历史页可按类型、日期筛选，也可切换成「每次观看一条」。
 - **备份与迁移**：在「设置 → 备份与导出」导出完整历史，或导入「Bilibili 无限历史记录」导出的 JSON。历史只存在本机浏览器，卸载扩展会一并删除，请定期导出。
+- **尽量不漏**：在这个 Chrome 里播放的视频当场入库；其他设备上的观看来自 B站 云端历史，Chrome 开着时约每 5 分钟拉取一次。登录失效或更新长时间失败时，图标显示 `!`。Chrome 关着期间在其他设备重看同一视频多次，B站 只提供最后一次。
 - 打开历史先展示本机记录。默认超过 5 分钟未完成更新时后台获取最新历史；“更新历史”可手动触发。
 - 首次按服务端游标自动分批获取可用历史；点赞与收藏也按页读取。任务游标持久化到 `chrome.storage.local`，关闭页面或 SW 休眠后通过 alarms 续传。之后每次翻到上次完整同步的时间为止。
 - 互动状态分批补全，每批最多 5 条、逐条间隔至少 350ms，批次间隔至少 1 秒。投币只覆盖本地已发现的视频，不声称是账号完整投币历史。
@@ -166,6 +167,8 @@ B站视频页 / YouTube watch·shorts 页
 | `src/lib/pipeline.ts` | 三步流程的规划与新鲜度判定（字幕 → 摘要 → Notion） |
 | `src/lib/history-db.ts` | 完整观看历史库（IndexedDB）：最近状态、逐次观看、删除标记 |
 | `src/lib/history-backup.ts` | 历史备份的解析、导入与导出 |
+| `src/lib/local-history.ts` | 本机播放写入历史库、并入升级前的记录 |
+| `src/lib/history-alert.ts` | 判断历史更新是否中断到需要提醒 |
 | `src/lib/history-entries.ts` | 历史页数据：合并历史库与记录、筛选、分组 |
 | `src/lib/export.ts` | Markdown / JSONL / Agent 简报导出 |
 | `src/viewer/Viewer.tsx` | 阅读页：全文幕（可搜索）+ AI 摘要 + 笔记 + 下载 |
@@ -270,7 +273,7 @@ Recall                                   历史 知识库 设置
 ```sh
 npm run dev         # 开发循环：改 src/ 自动重建 + 热重载（见下）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：317 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
+npm run test        # Vitest：327 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
 npm run build       # esbuild → dist/
 npm run e2e         # 真实 Chromium 加载扩展跑完整场景（需已 build）
 npm run ui-audit    # 面板 / 设置页 / 阅读页的渲染 + 对比度 + 布局断言

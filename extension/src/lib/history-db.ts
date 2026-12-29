@@ -9,7 +9,7 @@ import { normalizeCoverUrl } from './media';
  *
  * 三张表沿用「Bilibili 无限历史记录」的语义，备份可以双向互通：
  *  - items：每个内容的最近一次状态；
- *  - events：每个观察到的 (内容, view_at)，只增不改，用来回答「看过几次」；
+ *  - events：每个观察到的 (内容, view_at)，时间不改，用来回答「看过几次」；
  *  - tombstones：用户删除过的边界，防止迟到的分页或旧备份把它复活。
  */
 export const HISTORY_BUSINESSES = ['archive', 'pgc', 'live', 'article', 'article-list', 'cheese'] as const;
@@ -131,6 +131,9 @@ export function fromCursorEntry(raw: any): HistoryItem | null {
     cover: raw.cover || raw.covers?.[0],
   });
 }
+
+/** 本机播放时，同一内容至少隔这么久才新增一条事件；短于 30 分钟的合并间隔，长视频仍会连成一次观看。 */
+export const LOCAL_EVENT_SECONDS = 10 * 60;
 
 const DB_NAME = 'recall-history';
 const DB_VERSION = 1;
@@ -258,6 +261,35 @@ export class HistoryDb {
     return result;
   }
 
+  /**
+   * 记录一次本机播放。播放页每 10 秒上报一次，逐条存会把一次观看变成几百条事件，
+   * 所以 LOCAL_EVENT_SECONDS 内只更新进度，并补上刚打开页面时还没拿到的标题等信息。
+   */
+  async observe(item: HistoryItem): Promise<void> {
+    const tx = (await this.open()).transaction(['items', 'events'], 'readwrite');
+    const done = finished(tx);
+    const itemStore = tx.objectStore('items');
+    const eventStore = tx.objectStore('events');
+    const current = await request<StoredItem | undefined>(itemStore.get(contentKeyOf(item)));
+    const recent = current && item.view_at - current.view_at < LOCAL_EVENT_SECONDS;
+    if (current && recent && item.view_at >= current.view_at) {
+      const patch = {
+        progress: item.progress,
+        title: current.title || item.title,
+        cover: current.cover || item.cover,
+        tag_name: current.tag_name || item.tag_name,
+        author_name: current.author_name || item.author_name,
+        author_mid: current.author_mid || item.author_mid,
+        duration: current.duration || item.duration,
+      };
+      const event = await request<HistoryEvent | undefined>(eventStore.get(eventIdOf(current)));
+      itemStore.put({ ...current, ...patch });
+      if (event) eventStore.put({ ...event, ...patch });
+    }
+    await done;
+    if (!recent) await this.merge([item]);
+  }
+
   async items(): Promise<StoredItem[]> {
     return request((await this.open()).transaction('items').objectStore('items').getAll());
   }
@@ -320,8 +352,8 @@ export class HistoryDb {
     await done;
   }
 
-  /** 删除某个内容截至目前的全部观看。 */
-  async removeContent(key: string, now = Date.now()): Promise<boolean> {
+  /** 删除某个内容截至目前的全部观看。through（秒）：本机已知的更晚观看时间，免得稍后同步到的同一次观看又把它带回来。 */
+  async removeContent(key: string, now = Date.now(), through = 0): Promise<boolean> {
     const item = await this.item(key);
     if (!item) return false;
     await this.applyTombstones([
@@ -329,7 +361,7 @@ export class HistoryDb {
         tombstone_id: `content:${key}`,
         scope: 'content',
         content_key: key,
-        deleted_through_view_at: item.view_at,
+        deleted_through_view_at: Math.max(item.view_at, through),
         deleted_at: now,
         source: 'extension-ui',
       },

@@ -33,6 +33,8 @@ export interface HistorySyncStatus {
   lastCompletedAt: number;
   error?: string;
   warnings: string[];
+  /** 上次成功之后第一次失败的时刻与最近的原因。重试期间保留（那时 error 已清空），成功后清除。 */
+  failing?: { since: number; error: string };
 }
 interface Job extends HistorySyncStatus {
   mid: number;
@@ -256,6 +258,7 @@ export class HistorySync {
           if (job.relationIndex >= job.relationKeys.length) {
             job.phase = 'done';
             job.state = 'done';
+            job.failing = undefined;
             job.lastCompletedAt = Date.now();
           }
         }
@@ -263,6 +266,7 @@ export class HistorySync {
         job.state = 'error';
         job.error = error instanceof Error ? error.message : String(error);
         job.failedAt = Date.now();
+        job.failing = { since: job.failing?.since ?? job.failedAt, error: job.error };
       }
       await this.save(job);
       return job;

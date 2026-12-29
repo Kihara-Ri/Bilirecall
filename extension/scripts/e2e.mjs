@@ -338,8 +338,34 @@ async function scenario(label, subtitleFactory, config = {}) {
       archiveRecord = after?.[`rec:${LIST_BVID}:${LIST_CID}`] ?? null;
     }
 
+    // 播放页的心跳应当场写进完整历史，不等 B站 同步。
+    // 心跳每 10 秒一次；页面重新可见时也会立即上报，用它代替干等。
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const readViewings = async () => (await workerOf(context)).evaluate(
+      (bvid) =>
+        new Promise((resolve, reject) => {
+          const open = indexedDB.open('recall-history');
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const all = open.result.transaction('events').objectStore('events').getAll();
+            all.onsuccess = () => {
+              open.result.close();
+              resolve(all.result.filter((event) => event.bvid === bvid).map((event) => event.content_key));
+            };
+          };
+        }),
+      BVID,
+    );
+    // 记录按 key 排队写入，字幕处理没结束时心跳要等它，所以轮询而不是固定等待。
+    let localViewings = await readViewings();
+    for (let i = 0; i < 40 && !localViewings.length; i++) {
+      await page.waitForTimeout(250);
+      localViewings = await readViewings();
+    }
+
     return {
       label,
+      localViewings,
       archiveToast,
       archiveRecords,
       archiveRecord,
@@ -990,6 +1016,7 @@ const checks = [
   ['stable: two independent reads agreed', stable.observations === 2],
   ['stable: exact subtitle text', stable.plainText === '第一句\n第二句'],
   ['stable: queue drained', stable.queue === 0],
+  ['stable: playback went straight into the full history', stable.localViewings.length === 1 && /^archive:\d+$/.test(stable.localViewings[0])],
   ['unstable: subtitle rejected', unstable.subtitleState === 'none'],
   ['unstable: error reported on the subtitle step', unstable.subtitleStep === 'error' && /一致/.test(unstable.subtitleError ?? '')],
   ['unstable: analysis not attempted after the failure', unstable.analysisStep !== 'error'],

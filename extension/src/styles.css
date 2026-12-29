@@ -328,6 +328,10 @@ button.conn {
 button.conn:hover { background: var(--surface-3); color: var(--text); }
 button.conn:disabled { opacity: 0.65; }
 
+.history-alert { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; text-align: left; font-size: var(--fs-sm); }
+.history-alert span { flex: 1; }
+.history-alert strong { flex: none; color: var(--accent-text); }
+
 .signals { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; flex: none; }
 .pill {
   font-size: var(--fs-micro);
