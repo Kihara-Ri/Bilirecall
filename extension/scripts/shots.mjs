@@ -271,6 +271,8 @@ window.chrome = {
   runtime: {
     getURL(path) { return 'chrome-extension://stub/' + path; },
     sendMessage(message) { window.__sent.push(message); return Promise.resolve({ ok: true }); },
+    // content.js 启动时就会注册监听；缺了它脚本会中途抛错，心跳根本不会跑。
+    onMessage: { addListener() {} },
   },
 };
 window.__state = { position: 0, paused: false, duration: 600 };

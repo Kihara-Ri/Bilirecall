@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { agentBrief } from '../lib/export';
 import { ownerHomeUrl, ownerLinkTitle } from '../lib/history';
-import { analysisFresh, notionFresh, notionMissing } from '../lib/pipeline';
+import { describeFlow } from '../lib/flow';
+import { notionMissing } from '../lib/pipeline';
 import { sendToBackground } from '../lib/messages';
 import { downloadText } from '../lib/download';
+import { openWorkspace } from '../lib/open-page';
 import { providerLabel } from '../lib/ai';
 import {
   CoinIcon,
@@ -11,21 +13,17 @@ import {
   YouTubeLikeIcon,
   FavoriteIcon,
   GearIcon,
-  InfoIcon,
+  HistoryIcon,
+  LibraryIcon,
   LikeIcon,
   NotesIcon,
-  NotionIcon,
-  ProviderMark,
-  RefreshIcon,
   SiteMark,
   ShareIcon,
-  SrtIcon,
-  WriteIcon,
 } from '../lib/icons';
 import { draftCount, draftToNotes, emptyDraft, emptyNotes, notesToDraft, sameNotes, type NoteDraft, type NoteField } from '../lib/notes';
 import { segmentsToSrt } from '../lib/subtitle';
-import type { CurrentVideoState, PipelineStep, StatsResult } from '../lib/messages';
-import type { Settings, UserNotes, VideoRecord } from '../lib/types';
+import type { CurrentVideoState, PipelineStep } from '../lib/messages';
+import type { Settings, UserNotes } from '../lib/types';
 
 /** 每种记录在空框里显示的那句提示（也是输入框的无障碍名字）。 */
 const NOTE_PROMPT: Record<'highlights' | 'questions' | 'freeform', string> = {
@@ -40,103 +38,12 @@ const duration = (seconds?: number): string => {
   const s = Math.floor(seconds % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
 };
-/** Short timestamp for the inline subtitle preview. */
-const stamp = (seconds: number): string => {
-  const total = Math.max(0, Math.floor(seconds));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-};
-
 const openViewer = (key: string, hash = ''): void => {
   void chrome.tabs.create({ url: chrome.runtime.getURL(`viewer.html?key=${encodeURIComponent(key)}${hash}`) });
 };
 
-type Tone = 'ok' | 'warn' | 'bad' | 'mute';
-interface StepView {
-  text: string;
-  tone: Tone;
-  error?: string;
-}
-
-function subtitleView(record: VideoRecord): StepView {
-  const step = record.steps?.subtitle;
-  if (step?.state === 'running') return { text: '抓取中…', tone: 'warn' };
-  if (record.subtitle) return { text: `${record.subtitle.track.label} · ${record.subtitle.observations} 次读取一致`, tone: 'ok' };
-  if (step?.state === 'error') return { text: '抓取失败', tone: 'bad', error: step.error };
-  return { text: '未抓取', tone: 'mute' };
-}
-
-function analysisView(record: VideoRecord, aiEnabled: boolean): StepView {
-  const step = record.steps?.analysis;
-  if (step?.state === 'running') return { text: '生成中…', tone: 'warn' };
-  if (step?.state === 'error') return { text: '生成失败', tone: 'bad', error: step.error };
-  if (record.analysis) {
-    const stale = Boolean(record.subtitle && record.analysis.subtitleDigest !== record.subtitle.digest);
-    return stale ? { text: '已过期（字幕已更新）', tone: 'warn' } : { text: '已生成', tone: 'ok' };
-  }
-  return aiEnabled ? { text: '未生成', tone: 'mute' } : { text: '未启用', tone: 'mute' };
-}
-
-function notionView(record: VideoRecord, configured: boolean, missing: string): StepView {
-  const step = record.steps?.notion;
-  if (step?.state === 'running') return { text: '写入中…', tone: 'warn' };
-  if (step?.state === 'error') return { text: '写入失败', tone: 'bad', error: step.error };
-  if (step?.state === 'ok') {
-    const stale = Boolean(record.subtitle && step.subtitleDigest !== record.subtitle.digest);
-    return stale ? { text: '字幕已更新，需重新写入', tone: 'warn' } : { text: '已写入', tone: 'ok' };
-  }
-  // Naming the missing field turns "未配置" into something the user can act on.
-  return configured ? { text: '待同步', tone: 'mute' } : { text: missing ? `未配置（${missing}）` : '未配置', tone: 'mute' };
-}
-
-function StepRow({
-  label,
-  icon,
-  extra,
-  view,
-  disabled,
-  onRetry,
-  children,
-  extraSide = 'label',
-}: {
-  label: string;
-  /** Icon-only label; the text stays as the accessible name and the tooltip. */
-  icon?: preact.ComponentChildren;
-  /** Small affordances (SRT download, provider badge, details toggle) shown before the retry. */
-  extra?: preact.ComponentChildren;
-  /**
-   * Where `extra` sits. `label` (default) keeps the mark right after the step name — that is where a
-   * badge like SRT or the provider logo belongs. `end` pushes it to the right edge instead, which is
-   * what an action like the Notion write-details toggle wants.
-   */
-  extraSide?: 'label' | 'end';
-  view: StepView;
-  disabled: boolean;
-  onRetry: () => void;
-  children?: preact.ComponentChildren;
-}) {
-  return (
-    <li class="step">
-      <div class="step-row">
-        <span class="k" title={label}>
-          {icon ?? label}
-          {icon ? <span class="sr-only">{label}</span> : null}
-        </span>
-        {extraSide === 'label' ? extra : null}
-        <span class={`v ${view.tone}`}>
-          <span>{view.text}</span>
-        </span>
-        {extraSide === 'end' ? extra : null}
-        <button class="icon" title={`重新执行：${label}`} aria-label={`重新执行${label}`} disabled={disabled} onClick={onRetry}>
-          ↻
-        </button>
-      </div>
-      {view.error && <p class="step-error">{view.error}</p>}
-      {children}
-    </li>
-  );
-}
+const FLOW_MARK = { done: '✓', running: '…', error: '!', todo: '' } as const;
+const FLOW_TEXT = { done: '已完成', running: '进行中', error: '失败', todo: '未完成' } as const;
 
 /**
  * One B站-style action icon: same silhouette filled when the account has acted, outlined when
@@ -157,6 +64,8 @@ function ActionIcon({
   title: string;
   icon: preact.ComponentChildren;
 }) {
+  // 没做过的操作不显示：灰图标点不了，只会让人以为是按钮。
+  if (!on) return null;
   return (
     <span class={`action ${kind} ${on ? 'on' : 'off'}`} title={title} role="img" aria-label={label}>
       {icon}
@@ -167,12 +76,10 @@ function ActionIcon({
 
 export function Popup() {
   const [state, setState] = useState<CurrentVideoState | null>(null);
-  const [stats, setStats] = useState<StatsResult | null>(null);
   const [settings, setSettings] = useState<{
     ai: boolean;
     aiProvider: string;
     aiModel: string;
-    aiEndpoint: string;
     notion: boolean;
     notionEnabled: boolean;
     notionMissing: string;
@@ -180,7 +87,6 @@ export function Popup() {
     ai: false,
     aiProvider: '',
     aiModel: '',
-    aiEndpoint: '',
     notion: false,
     notionEnabled: false,
     notionMissing: '',
@@ -209,13 +115,11 @@ export function Popup() {
   }, [toast]);
   const [loading, setLoading] = useState(true);
   const [actionsSyncedFor, setActionsSyncedFor] = useState('');
-  const [showNotionDetails, setShowNotionDetails] = useState(false);
 
   async function refresh() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const [current, s, conf] = await Promise.all([
+    const [current, conf] = await Promise.all([
       sendToBackground<CurrentVideoState>({ type: 'get-current', tabId: tab?.id }),
-      sendToBackground<StatsResult>({ type: 'stats' }),
       sendToBackground<{ ai: { enabled: boolean; apiKey: string; baseUrl: string; model: string }; notion: Settings['notion'] }>({
         type: 'get-settings',
       }),
@@ -238,14 +142,12 @@ export function Popup() {
         }
       }
     }
-    if (s.ok && s.data) setStats(s.data);
     if (conf.ok && conf.data) {
       const missing = notionMissing(conf.data.notion);
       setSettings({
         ai: conf.data.ai.enabled && Boolean(conf.data.ai.apiKey),
         aiProvider: providerLabel(conf.data.ai.baseUrl),
         aiModel: conf.data.ai.model,
-        aiEndpoint: conf.data.ai.baseUrl,
         notion: !missing,
         notionEnabled: conf.data.notion.enabled,
         notionMissing: missing,
@@ -303,15 +205,6 @@ export function Popup() {
     });
   }
 
-  /** 顶部状态就是入口：把 B站 的历史 / 点赞 / 收藏并进本地归档（B站 的历史会过期，本地这份不会）。 */
-  async function syncArchive() {
-    await act('archive', async () => {
-      const result = await sendToBackground({ type: 'sync-bilibili', force: true });
-      if (!result.ok) throw new Error(result.error ?? '更新失败');
-      setToast({ text: '正在后台更新历史，可在历史记录页查看进度', tone: 'ok' });
-    });
-  }
-
   async function runStep(step?: PipelineStep) {
     if (!record) return;
     await act(step ?? 'all', async () => {
@@ -333,29 +226,12 @@ export function Popup() {
     });
   }
 
-  const login = state?.loginState;
-  const conn = !login
-    ? { cls: 'idle', text: '检测中' }
-    : login.isLogin
-      ? { cls: 'ok', text: 'B站已登录' }
-      : { cls: 'warn', text: '未登录' };
-  const subtitle = record ? subtitleView(record) : null;
-  const analysis = record ? analysisView(record, settings.ai) : null;
-  const notion = record ? notionView(record, settings.notion, settings.notionMissing) : null;
-  // Same predicates the worker uses, so the button never lies about what is left.
-  const allDone = Boolean(
-    record && record.subtitle && (!settings.ai || analysisFresh(record)) && (!settings.notion || notionFresh(record)),
-  );
+  const signedOut = Boolean(state?.loginState && !state.loginState.isLogin) && !onYoutube;
+  const flow = record ? describeFlow(record, { ai: settings.ai, notion: settings.notion }) : null;
+  const working = busy === 'all' || busy === 'subtitle' || busy === 'analysis' || busy === 'notion' || flow?.state === 'running';
   const noteValue = noteDraft[field];
   const noteCount = (key: NoteField) => draftCount(noteDraft, key);
   const noteTotal = noteCount('highlights') + noteCount('questions') + noteCount('freeform');
-  const notesRef = useRef<HTMLTextAreaElement | null>(null);
-  /** The 我的记录 row sits right under the AI 摘要 step and jumps to the editor. */
-  const focusNotes = () => {
-    notesRef.current?.scrollIntoView({ block: 'center' });
-    notesRef.current?.focus();
-  };
-
   /** Every keystroke updates the draft, marks it dirty and arms a debounced save. */
   function editNotes(next: NoteDraft) {
     setNoteDraft(next);
@@ -400,7 +276,7 @@ export function Popup() {
   const notionDetails = record
     ? [
         record.steps.notion.library
-          ? `${record.steps.notion.library.state === 'present' ? '已在库中' : '在 Notion 里已找不到这个页面（已删除或换库），重新执行第 3 步会再建一次'}（${new Date(
+          ? `${record.steps.notion.library.state === 'present' ? '已在库中' : '在 Notion 里已找不到这个页面（已删除或换库），点「重新写入 Notion」会再建一次'}（${new Date(
               record.steps.notion.library.checkedAt,
             ).toLocaleString()} 检查${record.steps.notion.library.matchedBy ? ` · 按「${record.steps.notion.library.matchedBy}」匹配` : ''}）`
           : '',
@@ -422,42 +298,23 @@ export function Popup() {
           <span class="brand-mark" aria-hidden="true" />
           <div>
             <div class="brand-name">Recall</div>
-            <div class="brand-sub">
-              {stats
-                ? `${stats.total} 条 · ${stats.synced} 已同步${stats.needsReview ? ` · ${stats.needsReview} 需处理` : ''}`
-                : '视频 → Notion 知识库'}
-            </div>
           </div>
         </div>
         <div class="header-actions">
-          {onYoutube ? (
-            // YouTube 页面没有 B站 登录态：这里只是一个站点标记，不是同步入口。
-            <span class="conn" title="YouTube：互动状态读取自页面本身，历史同步仅支持 B站">
-              <i class="dot idle" />
-              YouTube
-            </span>
-          ) : (
-            <button
-              class="conn"
-              title={
-                login
-                  ? `B站 ${login.isLogin ? '已登录' : '未登录'}（${new Date(login.checkedAt).toLocaleString()} 检查）· 点击把 B站 的历史 / 点赞 / 收藏同步到本地归档`
-                  : '正在检测 B站 登录状态…'
-              }
-              disabled={busy !== null}
-              onClick={() => void syncArchive()}
-            >
-              <i class={`dot ${conn.cls}`} />
-              {conn.text}
-              {login?.isLogin ? <RefreshIcon size={13} /> : null}
+          {/* 登录正常时什么都不显示；只有需要用户处理时才出声。 */}
+          {signedOut && (
+            <button class="conn" title="没有登录 B站 时抓不到字幕和历史" onClick={() => void chrome.tabs.create({ url: 'https://www.bilibili.com' })}>
+              <i class="dot warn" />
+              登录 B站
             </button>
           )}
-          <button
-            class="icon icon-lg"
-            title="设置与全部记录"
-            aria-label="设置与全部记录"
-            onClick={() => void chrome.runtime.openOptionsPage()}
-          >
+          <button class="icon icon-lg" title="历史记录" aria-label="打开历史记录" onClick={() => void openWorkspace('history')}>
+            <HistoryIcon />
+          </button>
+          <button class="icon icon-lg" title="知识库" aria-label="打开知识库" onClick={() => void openWorkspace('library')}>
+            <LibraryIcon />
+          </button>
+          <button class="icon icon-lg" title="设置" aria-label="打开设置" onClick={() => void openWorkspace('settings')}>
             <GearIcon />
           </button>
         </div>
@@ -477,7 +334,7 @@ export function Popup() {
             </p>
             <ol class="steps">
               <li>打开一个 B站 或 YouTube 视频</li>
-              <li>点一下 互动按钮，或写一条笔记</li>
+              <li>点一下互动按钮，或写一条笔记</li>
               <li>回到这里抓取字幕、写笔记</li>
             </ol>
             <div class="actions">
@@ -493,7 +350,7 @@ export function Popup() {
               </h1>
               <div class="video-bar">
                 <p class="video-meta">
-                  <SiteMark site={record.site} size={12} />
+                  <SiteMark site={record.site ?? 'bilibili'} size={12} />
                   {ownerHomeUrl(record) ? (
                     <a
                       class="owner-link"
@@ -566,227 +423,141 @@ export function Popup() {
                 </div>
               </div>
               {relationLocal && (
-                <p class="signals-note">未能从 B站 读取操作状态，当前显示的是本机记录{record.relation?.error ? `（${record.relation.error}）` : ''}</p>
+                <p class="signals-note" title={record.relation?.error}>点赞等状态没能从 B站 读到，显示的是本机记录</p>
               )}
               {record.metadataError && !record.owner && <p class="step-error">未能读取标题/UP主：{record.metadataError}</p>}
             </section>
 
-            <section class="card">
-              <div class="card-head">
-                <span class="card-title">处理流程</span>
-                <span class="card-sub">
-                  {record.watched.completed
-                    ? '已看完'
-                    : record.watched.maxProgressRatio > 0
-                      ? `观看 ${Math.round(record.watched.maxProgressRatio * 100)}%`
-                      : '未观看'}
-                  <button
-                    class="icon icon-lg"
-                    title="刷新：检查这条视频在 Notion 知识库里的状态"
-                    aria-label="刷新 Notion 状态"
-                    disabled={busy !== null}
-                    onClick={() => void checkLibrary()}
-                  >
-                    <RefreshIcon />
-                  </button>
-                </span>
+            <section class="card flow" data-state={flow!.state}>
+              <div class="flow-head">
+                <strong role="status">{flow!.headline}</strong>
+                <ul class="flow-steps" aria-label="各步骤状态">
+                  {flow!.steps.map((item) => (
+                    <li key={item.step} class={`flow-step ${item.state}`} title={`${item.label}：${FLOW_TEXT[item.state]}`}>
+                      <i aria-hidden="true">{FLOW_MARK[item.state]}</i>
+                      {item.label}
+                      <span class="sr-only">{FLOW_TEXT[item.state]}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <ul class="step-list">
-                <StepRow
-                  label="1. 字幕"
-                  extra={
-                    <button
-                      class="icon srt"
-                      title={record.subtitle ? '下载 SRT 字幕' : '还没有字幕'}
-                      aria-label="下载 SRT 字幕"
-                      disabled={!record.subtitle}
-                      onClick={() =>
-                        record.subtitle && downloadText(`${record.bvid}.srt`, segmentsToSrt(record.subtitle.segments), 'application/x-subrip')
-                      }
-                    >
-                      <SrtIcon />
-                    </button>
-                  }
-                  view={subtitle!}
-                  disabled={busy !== null}
-                  onRetry={() => void runStep('subtitle')}
-                >
-                  {record.subtitle && record.subtitle.segments.length > 0 && (
-                    <div class="preview">
-                      <ul class="preview-list">
-                        {record.subtitle.segments.slice(0, 2).map((segment, index) => (
-                          <li key={index}>
-                            <span class="preview-ts">{stamp(segment.from)}</span>
-                            <span class="preview-text">{segment.content}</span>
-                          </li>
-                        ))}
-                      </ul>
-                      <div class="preview-foot">
-                        <button class="link" onClick={() => openViewer(record.key, '#subtitle')}>
-                          查看全部 {record.subtitle.segments.length} 段字幕
-                        </button>
-                        <button
-                          class="link"
-                          onClick={() =>
-                            downloadText(
-                              `${record.bvid}.srt`,
-                              segmentsToSrt(record.subtitle!.segments),
-                              'application/x-subrip',
-                            )
-                          }
-                        >
-                          下载 SRT
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </StepRow>
-                <StepRow
-                  label="2. AI 摘要"
-                  extra={
-                    settings.ai ? (
-                      <span
-                        class="provider-badge"
-                        title={`${settings.aiProvider} · ${settings.aiModel} · ${settings.aiEndpoint}`}
-                      >
-                        <ProviderMark provider={`${settings.aiProvider} ${settings.aiEndpoint}`} />
-                        {settings.aiProvider}
-                      </span>
-                    ) : null
-                  }
-                  view={analysis!}
-                  disabled={busy !== null}
-                  onRetry={() => void runStep('analysis')}
-                >
-                  {record.analysis && (
-                    <div class="preview">
-                      <p class="preview-text analysis-text">{record.analysis.summary}</p>
-                      <div class="preview-foot">
-                        <button class="link" onClick={() => openViewer(record.key, '#analysis')}>
-                          查看完整摘要{record.analysis.keyPoints.length ? ` · ${record.analysis.keyPoints.length} 个关键点` : ''}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </StepRow>
-                <li class="step">
-                  <div class="step-row">
-                    <span class="k">我的记录</span>
-                    <span class={`v ${noteTotal ? 'ok' : 'mute'}`}>
-                      {notesStatus === 'saving'
-                        ? '保存中…'
-                        : notesStatus === 'typing'
-                          ? '编辑中 · 会自动保存'
-                          : noteTotal
-                            ? '已保存 · 会跟摘要一起进知识库'
-                            : ''}
-                    </span>
-                    {/* 空的时候右侧什么都不放：提示已经在框里，重复的「还没有记录」只会更吵。 */}
-                    {noteTotal > 0 && (
-                      <button class="icon" title="补充我的记录" aria-label="编辑我的记录" onClick={focusNotes}>
-                        <WriteIcon />
-                      </button>
-                    )}
-                  </div>
-                  {/* The editor lives in this row: no separate card below the flow. */}
-                  <div class={`note-editor ${noteTotal ? 'filled' : 'empty'}`}>
-                    <div class="chip-tabs">
-                      {(
-                        [
-                          ['highlights', '印象深刻'],
-                          ['questions', '待思考'],
-                          ['freeform', '随笔'],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <button class={`chip-tab ${field === key ? 'active' : ''}`} key={key} onClick={() => setField(key)}>
-                          {label}
-                          {noteCount(key) ? ` ${noteCount(key)}` : ''}
-                        </button>
-                      ))}
-                    </div>
-                    {/* 占位提示覆盖在输入首行，不占独立空间；按当前分类判断，不能用笔记总数。 */}
-                    <div class="note-input">
-                    {!noteValue && (
-                      <p class="note-hint" aria-hidden="true">
-                        <NotesIcon size={13} />
-                        {NOTE_PROMPT[field]}
-                      </p>
-                    )}
-                    <textarea
-                      ref={notesRef}
-                      rows={2}
-                      aria-label={NOTE_PROMPT[field]}
-                      value={noteValue}
-                      onInput={(e) => {
-                        const value = (e.target as HTMLTextAreaElement).value;
-                        editNotes({ ...noteDraft, [field]: value });
-                      }}
-                      onBlur={() => void flushNotes({ quiet: true })}
-                    />
-                    </div>
-                  </div>
-                </li>
-                {settings.notionEnabled && (
-                  <StepRow
-                    label="3. Notion"
-                    icon={<NotionIcon />}
-                    extraSide="end"
-                    extra={
-                      notionDetails.length ? (
-                        <button
-                          class="icon"
-                          title={showNotionDetails ? '收起写入详情' : '查看写入详情'}
-                          aria-label="写入详情"
-                          aria-expanded={showNotionDetails}
-                          onClick={() => setShowNotionDetails((open) => !open)}
-                        >
-                          <InfoIcon />
-                        </button>
-                      ) : null
-                    }
-                    view={notion!}
-                    disabled={busy !== null}
-                    onRetry={() => void runStep('notion')}
-                  >
-                    {showNotionDetails && (
-                      <ul class="step-details">
-                        {notionDetails.map((line) => (
-                          <li key={line}>{line}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </StepRow>
-                )}
-              </ul>
-              <div class="actions" style="margin-top:8px">
-                <button class="primary grow" disabled={busy !== null || allDone} onClick={() => void runStep()}>
-                  {busy === 'all' ? '执行中…' : allDone ? '全部已完成' : '执行'}
-                </button>
-                {record.steps.notion.url && (
-                  <button disabled={busy !== null} onClick={() => void chrome.tabs.create({ url: record.steps.notion.url! })}>
-                    打开 Notion
+              {flow!.error && <p class="step-error" title={flow!.error.text}>{flow!.error.text}</p>}
+              {settings.notionEnabled && settings.notionMissing && (
+                <p class="hint">
+                  Notion 还没配置好（{settings.notionMissing}），暂不写入。{' '}
+                  <button class="link" onClick={() => void openWorkspace('settings')}>
+                    去设置
+                  </button>
+                </p>
+              )}
+              {record.analysis && <p class="flow-summary">{record.analysis.summary}</p>}
+              <div class="actions">
+                {flow!.state === 'done' ? (
+                  <button class="primary grow" onClick={() => openViewer(record.key)}>
+                    阅读全文
+                  </button>
+                ) : (
+                  <button class="primary grow" disabled={busy !== null || working} onClick={() => void runStep()}>
+                    {working ? '整理中…' : flow!.state === 'error' ? '重试' : '整理视频'}
                   </button>
                 )}
                 <button
-                  class={settings.notionEnabled ? 'ghost' : 'primary'}
-                  title={
-                    settings.notionEnabled
-                      ? '把这条记录压成紧凑上下文，粘进对话即可'
-                      : 'Notion 同步已关闭：字幕与摘要整理好后复制给 AI，让 Agent 负责入库'
-                  }
+                  title="把标题、摘要、字幕和笔记压成一段文字，粘进对话即可"
                   disabled={busy !== null}
                   onClick={() =>
                     act('copy', async () => {
                       await navigator.clipboard.writeText(brief);
-                      setToast({ text: '已复制给 AI Agent', tone: 'ok' });
+                      setToast({ text: '已复制，粘进对话即可', tone: 'ok' });
                     })
                   }
                 >
-                  {settings.notionEnabled ? '复制给 AI' : '复制给 AI 管理'}
+                  复制给 AI
                 </button>
               </div>
+              <details class="flow-more">
+                <summary>更多</summary>
+                <div class="flow-more-actions">
+                  {record.subtitle && flow!.state !== 'done' && <button onClick={() => openViewer(record.key)}>阅读全文</button>}
+                  {record.steps.notion.url && (
+                    <button onClick={() => void chrome.tabs.create({ url: record.steps.notion.url! })}>打开 Notion</button>
+                  )}
+                  {record.subtitle && (
+                    <button onClick={() => downloadText(`${record.bvid}.srt`, segmentsToSrt(record.subtitle!.segments), 'application/x-subrip')}>
+                      下载字幕
+                    </button>
+                  )}
+                  <button disabled={busy !== null} onClick={() => void runStep('subtitle')}>
+                    重新抓字幕
+                  </button>
+                  {settings.ai && record.subtitle && (
+                    <button disabled={busy !== null} title={`${settings.aiProvider} · ${settings.aiModel}`} onClick={() => void runStep('analysis')}>
+                      重新生成摘要
+                    </button>
+                  )}
+                  {settings.notion && record.subtitle && (
+                    <button disabled={busy !== null} onClick={() => void runStep('notion')}>
+                      重新写入 Notion
+                    </button>
+                  )}
+                  {settings.notion && (
+                    <button disabled={busy !== null} title="看看这条视频还在不在 Notion 里" onClick={() => void checkLibrary()}>
+                      核对 Notion
+                    </button>
+                  )}
+                </div>
+                {notionDetails.length > 0 && (
+                  <ul class="step-details">
+                    {notionDetails.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                )}
+              </details>
             </section>
 
+            <section class="card">
+              <div class="card-head">
+                <span class="card-title">我的笔记</span>
+                <span class="card-sub note-status" role="status">
+                  {notesStatus === 'saving' ? '保存中…' : notesStatus === 'typing' ? '会自动保存' : noteTotal ? '已保存' : ''}
+                </span>
+              </div>
+              <div class={`note-editor ${noteTotal ? 'filled' : 'empty'}`}>
+                <div class="chip-tabs">
+                  {(
+                    [
+                      ['highlights', '印象深刻'],
+                      ['questions', '待思考'],
+                      ['freeform', '随笔'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button class={`chip-tab ${field === key ? 'active' : ''}`} key={key} onClick={() => setField(key)}>
+                      {label}
+                      {noteCount(key) ? ` ${noteCount(key)}` : ''}
+                    </button>
+                  ))}
+                </div>
+                {/* 占位提示覆盖在输入首行，不占独立空间；按当前分类判断，不能用笔记总数。 */}
+                <div class="note-input">
+                {!noteValue && (
+                  <p class="note-hint" aria-hidden="true">
+                    <NotesIcon size={13} />
+                    {NOTE_PROMPT[field]}
+                  </p>
+                )}
+                <textarea
+                  rows={2}
+                  aria-label={NOTE_PROMPT[field]}
+                  value={noteValue}
+                  onInput={(e) => {
+                    const value = (e.target as HTMLTextAreaElement).value;
+                    editNotes({ ...noteDraft, [field]: value });
+                  }}
+                  onBlur={() => void flushNotes({ quiet: true })}
+                />
+                </div>
+              </div>
+            </section>
           </>
         )}
 

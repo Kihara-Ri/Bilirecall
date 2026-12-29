@@ -1,3 +1,4 @@
+import { fromCursorEntry, type HistoryItem } from './history-db';
 import { ApiError, BiliVaultError, HttpFailure, IdentityMismatch, LoginRequired, NoSubtitles, UnstableSubtitle } from './errors';
 import { keyFromUrl, signWbi, wbiKeysFromNav } from './wbi';
 import {
@@ -227,12 +228,23 @@ export class BiliClient {
    */
   /** 游标必须原样沿用服务端返回值，max 是条目 ID，不能用观看时间代替。 */
   async historyPage(cursor: HistoryCursor = { max: 0, view_at: 0, business: '' }): Promise<ListPage> {
-    const data = await this.json<{ list?: unknown[]; cursor?: HistoryCursor }>('/x/web-interface/history/cursor', { ps: 30, ...cursor });
-    if (!Array.isArray(data.list)) throw new BiliVaultError('历史接口缺少 list，未推进同步游标');
+    const data = await this.json<{ list?: unknown[] | null; cursor?: HistoryCursor & { is_end?: boolean } }>('/x/web-interface/history/cursor', { ps: 30, ...cursor });
+    // 翻到尽头时接口可能给 list: null。当成错误会让任务永远停在这个游标，点赞和收藏也轮不到同步；
+    // 只有字段整个不存在（改版 / 风控页）才算异常。
+    if (data.list !== null && !Array.isArray(data.list)) throw new BiliVaultError('历史接口缺少 list，未推进同步游标');
+    const list = data.list ?? [];
     const next = data.cursor;
-    if (data.list.length >= 30 && !next) throw new BiliVaultError('历史接口缺少分页游标，请稍后重试');
-    const hasNext = Boolean(data.list?.length && next && (next.max !== cursor.max || next.view_at !== cursor.view_at));
-    return { items: historyVideos(data), cursor: hasNext ? next : undefined, more: hasNext };
+    if (list.length >= 30 && !next) throw new BiliVaultError('历史接口缺少分页游标，请稍后重试');
+    // 游标归零表示到底了：再拿它去请求会从第一页重新开始，整轮同步变成死循环。
+    const hasNext = Boolean(
+      list.length && next?.max && !next.is_end && (next.max !== cursor.max || next.view_at !== cursor.view_at),
+    );
+    return {
+      items: historyVideos(data),
+      entries: list.map(fromCursorEntry).filter((entry): entry is HistoryItem => entry !== null),
+      cursor: hasNext && next ? { max: next.max, view_at: next.view_at, business: next.business } : undefined,
+      more: hasNext,
+    };
   }
 
   /** 点赞按页读取，不能只取首页后宣称全部同步完成。 */
@@ -482,7 +494,13 @@ export function trackMeta(track: Track): SubtitleTrackMeta {
 export type BiliListSource = 'history' | 'likes' | 'favorites';
 
 export interface HistoryCursor { max: number; view_at: number; business: string }
-export interface ListPage { items: BiliListVideo[]; more: boolean; cursor?: HistoryCursor }
+export interface ListPage {
+  items: BiliListVideo[];
+  more: boolean;
+  cursor?: HistoryCursor;
+  /** 仅历史：这一页的全部条目，包含不能成为 VideoRecord 的直播、专栏、番剧和课程。 */
+  entries?: HistoryItem[];
+}
 
 export interface BiliListVideo {
   page?: number;
@@ -494,6 +512,8 @@ export interface BiliListVideo {
   ownerMid?: number;
   cover: string;
   duration: number;
+  /** 分区名（历史接口的 tag_name）。 */
+  category?: string;
   source: BiliListSource;
   /** History only: playback progress in seconds and whether it was finished. */
   progress?: number;
@@ -525,6 +545,7 @@ function listVideo(raw: any, source: BiliListSource): BiliListVideo | null {
     ownerMid: Number(owner?.mid ?? raw?.author_mid ?? 0) || undefined,
     cover: String(raw?.cover ?? raw?.pic ?? ''),
     duration,
+    category: String(raw?.tag_name ?? '') || undefined,
     source,
     progress: source === 'history' ? progress : undefined,
     finished: source === 'history' ? progress === -1 || Number(raw?.is_finish ?? 0) === 1 : undefined,

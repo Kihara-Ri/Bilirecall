@@ -237,6 +237,14 @@ export class Repository {
     return Number(value ?? 0) || 0;
   }
 
+  /** 历史库（IndexedDB）变化时也推进版本号，界面用同一个数字判断要不要重读。 */
+  async touch(): Promise<void> {
+    return mutate(async () => {
+      const { [REVISION_KEY]: value } = await this.store.get([REVISION_KEY]);
+      await this.store.set({ [REVISION_KEY]: nextRevision(value) });
+    });
+  }
+
   /** 列表按「用户什么时候看过它」由近到远排，而不是按插件最后一次改动的时间。 */
   async search(query: string): Promise<VideoRecord[]> {
     const needle = query.trim().toLowerCase();

@@ -71,13 +71,21 @@ export function applyArchiveItem(record: VideoRecord, item: BiliListVideo, now =
     ownerMid: record.ownerMid ?? item.ownerMid,
     cover: keep(record.cover, item.cover),
     duration: record.duration || item.duration || 0,
+    category: record.category || item.category,
     aid: record.aid || item.aid || 0,
     cid: record.cid || item.cid || 0,
     page: item.page ?? record.page,
     actions,
     watched,
     history: item.source === 'history' && watchedAt >= (record.history?.watchedAt ?? 0)
-      ? { ...record.history, watchedAt, position: Math.max(0, item.progress ?? 0), finished: Boolean(item.finished) }
+      ? {
+          ...record.history,
+          watchedAt,
+          position: Math.max(0, item.progress ?? 0),
+          finished: Boolean(item.finished),
+          // 移除只对当时已有的观看生效；之后又看了一次，就应该重新出现在历史里。
+          hidden: record.history?.hidden && watchedAt <= record.history.watchedAt ? true : undefined,
+        }
       : record.history,
     archive: {
       ...state,
@@ -116,7 +124,7 @@ export function applyYouTubeHistoryItem(
     cover: keep(record.cover, item.cover),
     duration: record.duration || item.duration || 0,
     watched,
-    // YouTube 历史只有「看过」没有进度：位置恒为 0，界面如实显示「观看进度未知」。
+    // YouTube 历史只有「看过」没有进度：位置恒为 0，界面不写进度。
     history: watchedAt >= (record.history?.watchedAt ?? 0) ? { ...record.history, watchedAt, position: 0, finished: false } : record.history,
     archive: {
       ...state,

@@ -63,40 +63,6 @@ export function inLibrary(record: VideoRecord): boolean {
   );
 }
 
-/** 按本地日历日分组，避免夏令时用固定24小时减法跨错日期。 */
-export function historyGroups(
-  records: VideoRecord[],
-  filter: HistoryFilter,
-  query = '',
-  now = Date.now(),
-): Array<{ label: string; records: VideoRecord[] }> {
-  const day = (value: number) => {
-    const time = safeTime(value);
-    return time ? new Date(time).toLocaleDateString('zh-CN') : '无观看时间';
-  };
-  const yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const groups = new Map<string, VideoRecord[]>();
-  const needle = query.trim().toLowerCase();
-  for (const record of [...records].sort((a, b) => historyTime(b) - historyTime(a))) {
-    if (record.history?.hidden) continue;
-    if (needle && !`${record.title}\n${record.owner}`.toLowerCase().includes(needle)) continue;
-    const time = historyTime(record);
-    // 无观看时间的历史导入（B站 历史 / YouTube 历史）仍要显示，归入「无观看时间」组。
-    const origins = record.archive?.origins ?? [];
-    if (filter === 'all' && !time && !origins.includes('history') && !origins.includes('yt-history')) continue;
-    if (
-      filter !== 'all' &&
-      interaction(record, filter === 'liked' ? 'like' : filter === 'coined' ? 'coin' : 'favorite') !== true
-    )
-      continue;
-    const date = day(time);
-    const label = !time ? '无观看时间' : date === day(now) ? '今天' : date === day(yesterday.getTime()) ? '昨天' : date;
-    groups.set(label, [...(groups.get(label) ?? []), record]);
-  }
-  return [...groups].map(([label, records]) => ({ label, records }));
-}
-
 /** 只使用确切位置恢复播放；累计观看时长不能作为当前位置。 */
 export function playbackUrl(record: VideoRecord): string {
   // youtube 记录没有分 P 与 B站 t= 参数的语义，直接回 watch 页（bvid 槽位存的是 videoId）。
@@ -105,6 +71,13 @@ export function playbackUrl(record: VideoRecord): string {
   if (record.page > 1) url.searchParams.set('p', String(record.page));
   if (record.history?.position && !record.history.finished)
     url.searchParams.set('t', String(Math.floor(record.history.position)));
+  return url.href;
+}
+
+/** 从指定秒数开始播放：阅读页点字幕时间戳回到原视频用。 */
+export function videoUrlAt(record: VideoRecord, seconds: number): string {
+  const url = new URL(playbackUrl(record));
+  url.searchParams.set('t', record.site === 'youtube' ? `${Math.floor(seconds)}s` : String(Math.floor(seconds)));
   return url.href;
 }
 

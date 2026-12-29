@@ -34,6 +34,21 @@ function makeRecord(): VideoRecord {
 }
 
 describe('export', () => {
+  it('exports uploader id, cover and the last playback position, and never writes a 1970 date', () => {
+    const record = makeRecord();
+    record.ownerMid = 7;
+    record.cover = 'http://i0.hdslb.com/a.jpg';
+    record.history = { watchedAt: 1_798_000_000_000, position: 42, finished: false };
+    expect(recordToAgentJson(record)).toMatchObject({
+      owner_mid: 7,
+      cover: 'https://i0.hdslb.com/a.jpg',
+      last_viewed: { at: new Date(1_798_000_000_000).toISOString(), position_seconds: 42, finished: false },
+    });
+    record.history = undefined;
+    record.watched = { ...record.watched, firstAt: 0, lastAt: 0 };
+    expect(recordToMarkdown(record)).toContain('watched_at: ""');
+  });
+
   it('writes YAML frontmatter with retrieval metadata', () => {
     const markdown = recordToMarkdown(makeRecord());
     expect(markdown.startsWith('---\n')).toBe(true);

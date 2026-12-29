@@ -2,6 +2,8 @@ import { describeActions } from './events';
 import { normalizeCoverUrl } from './media';
 import { outlineEntries, outlineLabel } from './outline';
 import { segmentsToParagraphs } from './subtitle';
+import { historyTime } from './history';
+import { safeIso } from './time';
 import type { VideoRecord } from './types';
 
 export function sanitizeFilename(name: string): string {
@@ -25,7 +27,8 @@ function yaml(record: VideoRecord): string {
     `category: ${JSON.stringify(record.category ?? '')}`,
     `duration_seconds: ${record.duration ?? 0}`,
     `actions: { like: ${record.actions.like}, coin: ${record.actions.coin}, favorite: ${record.actions.favorite}, share: ${record.actions.share} }`,
-    `watched_at: ${new Date(record.watched.firstAt).toISOString()}`,
+    // 没有可靠观看时间就留空，不能写成 1970 年。
+    `watched_at: ${JSON.stringify(safeIso(historyTime(record)) ?? '')}`,
     `updated_at: ${new Date(record.updatedAt).toISOString()}`,
     `subtitle_language: ${JSON.stringify(record.subtitle?.track.language ?? '')}`,
     `subtitle_sha256: ${JSON.stringify(record.subtitle?.digest ?? '')}`,
@@ -82,12 +85,22 @@ export function recordToAgentJson(record: VideoRecord): Record<string, unknown> 
     url: record.url,
     title: record.title,
     owner: record.owner,
+    owner_mid: record.ownerMid ?? null,
+    owner_url: record.ownerUrl ?? null,
+    cover: normalizeCoverUrl(record.cover) || null,
+    page: record.page,
     category: record.category,
     duration_seconds: record.duration,
     pubdate: record.pubdate,
     actions: record.actions,
     action_source: record.relation ?? null,
     watched: record.watched,
+    /** 最近一次观看：时间与播放位置；watched 里的是累计与最大进度，两者含义不同。 */
+    last_viewed: {
+      at: safeIso(historyTime(record)) ?? null,
+      position_seconds: record.history?.position ?? null,
+      finished: record.history?.finished ?? record.watched.completed,
+    },
     my_notes: record.userNotes,
     analysis: record.analysis,
     subtitle: record.subtitle

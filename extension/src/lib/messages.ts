@@ -1,5 +1,6 @@
 import type { DeepPartial, Settings, UserNotes, VideoRecord } from './types';
 import type { ActionSignal } from './events';
+import type { YouTubeHistoryVideo } from './youtube';
 
 export type SiteName = 'bilibili' | 'youtube';
 
@@ -143,8 +144,12 @@ export type RuntimeRequest =
   | { type: 'history-status' }
   /** 状态 + 归档版本号一次问完：轮询只搬这一小段，不再每 2 秒重读整份归档。 */
   | { type: 'history-poll' }
-  | { type: 'collect-record'; key: string }
-  | { type: 'hide-history'; key: string }
+  /** key 指向 VideoRecord，contentKey 指向历史库条目；历史库里的视频可能还没有 VideoRecord。 */
+  | { type: 'collect-record'; key?: string; contentKey?: string }
+  | { type: 'hide-history'; key?: string; contentKey?: string }
+  /** 删除某一次观看（可能由多个原始事件合并而成）。 */
+  | { type: 'remove-viewing'; contentKey: string; events: Array<{ event_id: string; content_key: string; view_at: number }> }
+  | { type: 'import-youtube'; items: YouTubeHistoryVideo[] }
   | { type: 'test-ai' }
   | { type: 'probe-login' }
   | { type: 'delete-record'; key: string }

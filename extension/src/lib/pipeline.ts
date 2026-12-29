@@ -51,7 +51,7 @@ export function plannedSteps(record: VideoRecord, settings: Settings): PipelineS
 /** Human-readable reason a step cannot run (used for inline step errors). */
 export function blockReason(record: VideoRecord, step: PipelineStep): string | undefined {
   if (step === 'analysis' || step === 'notion') {
-    if (!record.subtitle) return '还没有字幕，请先完成第 1 步';
+    if (!record.subtitle) return '还没有字幕，请先获取字幕';
   }
   return undefined;
 }

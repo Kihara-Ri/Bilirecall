@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { sendToBackground } from '../lib/messages';
+import { HistoryDb } from '../lib/history-db';
 import { deepMerge } from '../lib/store';
 import type { DeepPartial, Settings, VideoRecord } from '../lib/types';
 import { HistoryView } from './history-view';
 import { LibraryView } from './library-view';
 import { SettingsView } from './settings-view';
+import { ConfirmDialog, type Question } from './ui';
+import { tabFromHash, type WorkspaceTab as Tab } from '../lib/open-page';
+import { GearIcon, HistoryIcon, LibraryIcon } from '../lib/icons';
 
-type Tab = 'history' | 'library' | 'settings';
+/** 页面与后台同源，直接读历史库；上万条记录不必经过消息通道搬运。 */
+const historyDb = new HistoryDb();
+
 const labels: Record<Tab, string> = { history: '历史记录', library: '知识库', settings: '设置' };
+const icons = { history: HistoryIcon, library: LibraryIcon, settings: GearIcon };
 
 /** 三个任务入口共享本地数据，设置反馈只在后台确认写入后显示成功。 */
 export function Options() {
-  const [tab, setTab] = useState<Tab>('history');
+  const [tab, setTab] = useState<Tab>(() => tabFromHash(location.hash));
   const [settings, setSettings] = useState<Settings | null>(null);
   const [records, setRecords] = useState<VideoRecord[]>([]);
   const [localLoaded, setLocalLoaded] = useState(false);
@@ -21,6 +28,14 @@ export function Options() {
   const pending = useRef<Promise<unknown>>(Promise.resolve());
   const revision = useRef(0);
   const current = useRef<Settings | null>(null);
+  const [question, setQuestion] = useState<{ value: Question; resolve: (yes: boolean) => void } | null>(null);
+  const ask = (value: Question) => new Promise<boolean>((resolve) => setQuestion({ value, resolve }));
+  function open(value: Tab) {
+    // 页面写进地址：刷新后还在原处，浏览器的前进 / 后退也能用。
+    if (tabFromHash(location.hash) !== value) location.hash = value;
+    setTab(value);
+    window.scrollTo(0, 0);
+  }
   function notify(text: string, error = false) {
     setToast({ text, error });
   }
@@ -42,6 +57,24 @@ export function Options() {
   }
   useEffect(() => {
     void load();
+  }, []);
+  useEffect(() => {
+    const follow = () => setTab(tabFromHash(location.hash));
+    // 「/」直达搜索框；正在输入时不抢键。
+    const shortcut = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || target.matches('input, textarea, select')) return;
+      const search = document.querySelector<HTMLInputElement>('.workspace-main input[type=search]');
+      if (!search) return;
+      event.preventDefault();
+      search.focus();
+    };
+    window.addEventListener('hashchange', follow);
+    window.addEventListener('keydown', shortcut);
+    return () => {
+      window.removeEventListener('hashchange', follow);
+      window.removeEventListener('keydown', shortcut);
+    };
   }, []);
   useEffect(() => {
     if (!toast) return;
@@ -67,21 +100,25 @@ export function Options() {
   return (
     <div class="workspace">
       <aside class="workspace-nav">
-        <div class="workspace-brand">Recall</div>
+        <div class="workspace-brand">
+          <span class="brand-mark" aria-hidden="true" />
+          Recall
+        </div>
         <nav aria-label="主导航">
-          {(['history', 'library', 'settings'] as const).map((value) => (
+          {(['history', 'library', 'settings'] as const).map((value) => {
+            const Icon = icons[value];
+            return (
             <button
               key={value}
               aria-current={tab === value ? 'page' : undefined}
               class={tab === value ? 'active' : ''}
-              onClick={() => {
-                setTab(value);
-                window.scrollTo(0, 0);
-              }}
+              onClick={() => open(value)}
             >
+              <Icon size={18} />
               {labels[value]}
             </button>
-          ))}
+            );
+          })}
         </nav>
         <span class="nav-footnote">留住值得再看的内容</span>
       </aside>
@@ -92,29 +129,38 @@ export function Options() {
           </div>
         )}
         {tab === 'history' && !localLoaded && <p>正在读取本地历史…</p>}
-        {tab === 'history' && localLoaded && <HistoryView records={records} refresh={refresh} notify={notify} />}
+        {tab === 'history' && localLoaded && <HistoryView db={historyDb} records={records} refresh={refresh} notify={notify} ask={ask} />}
         {tab === 'library' && settings && (
-          <LibraryView records={records} settings={settings} refresh={refresh} notify={notify} />
+          <LibraryView records={records} settings={settings} refresh={refresh} notify={notify} ask={ask} openHistory={() => open('history')} />
         )}
         {tab === 'settings' && settings && (
-          <>
-            <div class="save-status" role="status">
+          <div class="settings-page">
+            <div class={`save-status ${saveState}`} role="status">
               {saveState === 'saving'
                 ? '正在保存…'
                 : saveState === 'saved'
                   ? '已保存'
                   : saveState === 'error'
                     ? '保存失败'
-                    : '修改后自动保存'}
+                    : '修改会自动保存'}
               {saveState === 'error' && (
                 <button onClick={() => current.current && patch(current.current)}>重试保存</button>
               )}
             </div>
-            <SettingsView settings={settings} patch={patch} notify={notify} />
-          </>
+            <SettingsView db={historyDb} records={records} refresh={refresh} settings={settings} patch={patch} notify={notify} openHistory={() => open('history')} />
+          </div>
         )}
         {tab !== 'history' && !settings && !loadError && <p>正在加载…</p>}
       </main>
+      {question && (
+        <ConfirmDialog
+          question={question.value}
+          answer={(yes) => {
+            question.resolve(yes);
+            setQuestion(null);
+          }}
+        />
+      )}
       {toast && (
         <div class={`workspace-toast ${toast.error ? 'error' : ''}`} role={toast.error ? 'alert' : 'status'}>
           <span>{toast.text}</span>

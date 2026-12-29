@@ -20,7 +20,7 @@ const AUDIT = () => {
     '.check-desc', '.check-title', '.hint', '.empty-text', '.empty-title', '.brand-name',
     '.brand-sub', '.statbar', '.record-title', '.toast', '.seg button', '.seg button.active',
     '.context-title', '.context-sub', '.record-error',
-    '.step-row .k', '.step-row .v.ok', '.step-row .v.warn', '.step-row .v.mute', '.chip-tab', '.chip-tab.active',
+    '.flow-head strong', '.flow-step', '.flow-summary', '.step-error', '.flow-more summary', '.note-status', '.chip-tab', '.chip-tab.active',
     '.action.off', '.action.like.on', '.action.favorite.on', '.action.share.on', '.preview-text',
     '.viewer-title', '.viewer-meta', '.viewer-sub', '.viewer-summary', '.viewer-list li', '.cue-ts', '.cue-text', '.viewer-nav a',
   ];
@@ -103,7 +103,6 @@ const AUDIT = () => {
   const rendered = {
     stylesheet: document.styleSheets.length > 0 && Boolean(tokensLoaded),
     videoTitle: !!document.querySelector('.video-title'),
-    steps: document.querySelectorAll('.step').length,
     statusList: document.querySelectorAll('.status-list li').length,
     records: document.querySelectorAll('.history-row').length,
     navigation: document.querySelectorAll('.workspace-nav nav button').length,
@@ -114,15 +113,11 @@ const AUDIT = () => {
     actionChips: document.querySelectorAll('.action').length,
     actionsLit: document.querySelectorAll('.action.on').length,
     signalsNote: document.querySelectorAll('.signals-note').length,
-    previews: document.querySelectorAll('.preview').length,
     cues: document.querySelectorAll('.cues li').length,
     // 我的记录：空框虚线 / 有内容实线，提示是框内顶部的一行（图标在文字前），右侧不再重复。
     note: (() => {
       const box = document.querySelector('.note-editor');
       if (!box) return null;
-      const row = [...document.querySelectorAll('.step-row')].find((item) =>
-        item.querySelector('.k')?.textContent.includes('我的记录'),
-      );
       const hint = box.querySelector('.note-hint');
       const editorRect = box.getBoundingClientRect();
       const hintRect = hint?.getBoundingClientRect();
@@ -138,15 +133,11 @@ const AUDIT = () => {
           const tabs = box.querySelector('.chip-tabs')?.getBoundingClientRect();
           return tabs && hintRect ? hintRect.top >= tabs.bottom - 0.5 : null;
         })(),
-        runLabel: [...document.querySelectorAll('.actions button')].find((button) =>
-          /^(执行|执行中…|全部已完成)$/.test(button.textContent.trim()),
-        )?.textContent.trim() ?? null,
         boxes: [box, ...box.querySelectorAll('*')].filter((el) => {
           const style = getComputedStyle(el);
           return parseFloat(style.borderTopWidth) > 0 && el.getBoundingClientRect().width > 250;
         }).length,
-        rowValue: row?.querySelector('.v')?.textContent?.trim() ?? null,
-        rowButtons: row ? row.querySelectorAll('button').length : null,
+        status: document.querySelector('.note-status')?.textContent.trim() ?? null,
       };
     })(),
     // 通知是浮层：钉在顶部弹出，不参与布局。
@@ -175,45 +166,20 @@ const AUDIT = () => {
       );
       return stamps.every((value, index) => index === 0 || stamps[index - 1] >= value);
     })(),
-    // Per-row affordances: SRT download, AI provider badge, Notion details toggle.
-    srtBadge: document.querySelectorAll('.file-badge').length,
-    providerBadge: document.querySelectorAll('.provider-badge').length,
-    // The SRT chip and the provider mark belong *right after* their label; the AI row must carry
-    // the provider's own 24x24 logo rather than the generic 16x16 CPU fallback.
-    // Notion 行的「写入详情」按钮应该在行的右侧，而不是紧贴在 Notion logo 后面。
-    notionInfoRight: (() => {
-      const button = document.querySelector('[aria-label="写入详情"]');
-      const row = button?.closest('.step-row');
-      if (!button || !row) return null;
-      const rect = row.getBoundingClientRect();
-      return Math.round(((button.getBoundingClientRect().left - rect.left) / rect.width) * 100);
-    })(),
-    // 观看进度文字与右侧刷新按钮的中心差（px），居中的时候是 0。
-    progressCenterDelta: (() => {
-      const sub = document.querySelector('.card-sub');
-      const button = sub?.querySelector('button');
-      const text = sub ? [...sub.childNodes].find((node) => node.nodeType === 3 && node.textContent.trim()) : null;
-      if (!sub || !button || !text) return null;
-      const range = document.createRange();
-      range.selectNodeContents(text);
-      const line = range.getBoundingClientRect();
-      const box = button.getBoundingClientRect();
-      return Math.round(Math.abs((line.top + line.bottom) / 2 - (box.top + box.bottom) / 2) * 10) / 10;
-    })(),
-    badgesInline: [...document.querySelectorAll('.step-row')].slice(0, 2).map((row) => {
-      const label = row.querySelector('.k');
-      const value = row.querySelector('.v');
-      const extra = [...row.children].find(
-        (el) => el !== label && el !== value && !(el.tagName === 'BUTTON' && el.textContent.trim() === '↻'),
-      );
+    // 处理流程：一句结论、各步标记、最多两个按钮；其余收在「更多」。
+    flow: (() => {
+      const card = document.querySelector('.card.flow');
+      if (!card) return null;
       return {
-        gap: extra && label ? Math.round(extra.getBoundingClientRect().left - label.getBoundingClientRect().right) : null,
-        mark: extra?.querySelector('svg')?.getAttribute('viewBox') ?? null,
-        pathLength: (extra?.querySelector('svg path')?.getAttribute('d') ?? '').length,
-        valueRight: value ? Math.round(value.getBoundingClientRect().right) : null,
+        headline: card.querySelector('.flow-head strong')?.textContent ?? '',
+        steps: [...card.querySelectorAll('.flow-step')]
+          .map((step) => `${step.childNodes[1]?.textContent}:${step.className.replace('flow-step ', '')}`)
+          .join(','),
+        primary: card.querySelector('button.primary')?.textContent ?? '',
+        error: card.querySelector('.step-error')?.textContent ?? '',
+        visibleButtons: [...card.querySelectorAll('button')].filter((button) => button.checkVisibility()).length,
       };
-    }),
-    notionInfo: document.querySelectorAll('[aria-label="写入详情"]').length,
+    })(),
     details: document.querySelectorAll('.step-details li').length,
     noteDraft: window.__noteDraft ?? '',
     // 在行尾再敲一个空格之后的值：以前会被 trim 吞掉（表现为「笔记栏打不出空格」）。
@@ -260,60 +226,70 @@ const cases = [
     file: 'harness-popup.html',
     label: 'popup',
     tabs: [null],
-    // Clicking the preview must open the viewer page for this exact record.
+    // The main button must open the viewer page for this exact record.
     before: async (page) => {
-      await page.click('button:has-text("查看全部")');
+      await page.getByRole('button', { name: '阅读全文', exact: true }).click();
     },
     expect: (r) => [
-      /viewer\.html\?key=BV139bD6gEa8%3A40960721402#subtitle$/.test(r.rendered.viewerLink)
+      /viewer\.html\?key=BV139bD6gEa8%3A40960721402$/.test(r.rendered.viewerLink)
         ? ''
-        : `preview link opens the wrong URL: ${r.rendered.viewerLink}`,
+        : `the reader opens the wrong URL: ${r.rendered.viewerLink}`,
       r.rendered.actionsLit === 4 ? '' : `expected 4 lit action icons, saw ${r.rendered.actionsLit}`,
       r.rendered.signalsNote === 0 ? '' : 'API state was available but a fallback note was shown',
-      r.rendered.previews === 2 ? '' : `expected subtitle + summary previews, saw ${r.rendered.previews}`,
-      // 字幕 + AI 摘要 + 我的记录 + Notion
-      r.rendered.steps === 4 ? '' : `expected 4 flow rows, saw ${r.rendered.steps}`,
+      r.rendered.flow?.headline === '已整理好' && r.rendered.flow.steps === '字幕:done,摘要:done,Notion:done'
+        ? ''
+        : `the flow must read as finished: ${JSON.stringify(r.rendered.flow)}`,
+      r.rendered.flow?.primary === '阅读全文' ? '' : `a finished video should offer reading, saw ${r.rendered.flow?.primary}`,
+      r.rendered.flow?.visibleButtons === 2 ? '' : `the flow card must stay at two buttons, saw ${r.rendered.flow?.visibleButtons}`,
       r.rendered.note?.shape === 'filled' && r.rendered.note?.border === 'solid'
         ? ''
         : 'a filled note box must be a solid box: ' + JSON.stringify(r.rendered.note),
-      r.rendered.note?.hint === null && r.rendered.note?.rowButtons === 1
+      r.rendered.note?.hint === null && r.rendered.note?.status === '已保存'
         ? ''
         : 'a record with notes must not show the empty-state hint: ' + JSON.stringify(r.rendered.note),
       r.rendered.popupOverflow === 0 ? '' : `panel needs ${r.rendered.popupOverflow}px of scrolling`,
-      r.rendered.srtBadge === 1 ? '' : `expected the SRT download badge, saw ${r.rendered.srtBadge}`,
-      r.rendered.providerBadge === 1 ? '' : `expected the AI provider badge, saw ${r.rendered.providerBadge}`,
-      r.rendered.badgesInline[0]?.gap !== null && r.rendered.badgesInline[0].gap <= 6
-        ? ''
-        : `the SRT chip is not next to 字幕 (gap ${r.rendered.badgesInline[0]?.gap}px)`,
-      r.rendered.badgesInline[1]?.gap !== null && r.rendered.badgesInline[1].gap <= 6
-        ? ''
-        : `the provider mark is not next to AI 摘要 (gap ${r.rendered.badgesInline[1]?.gap}px)`,
-      r.rendered.badgesInline[1]?.mark === '0 0 24 24' && r.rendered.badgesInline[1].pathLength > 400
-        ? ''
-        : `the AI row is not showing the provider's own logo: ${JSON.stringify(r.rendered.badgesInline[1])}`,
-      r.rendered.notionInfo === 1 ? '' : `expected the Notion details button, saw ${r.rendered.notionInfo}`,
-      r.rendered.details === 0 ? '' : 'Notion details must stay collapsed until asked for',
       // 我的记录：实线框 + 虚线框已经合成一个框。
       r.rendered.note?.boxes === 1 ? '' : 'the notes row still draws ' + r.rendered.note?.boxes + ' full-width boxes',
-      // 写入详情按钮在最右侧（至少过半行）。
-      r.rendered.notionInfoRight !== null && r.rendered.notionInfoRight >= 60
-        ? ''
-        : 'the write-details button is not on the right (at ' + r.rendered.notionInfoRight + '% of the row)',
-      // 观看进度和刷新按钮垂直居中对齐。
-      r.rendered.progressCenterDelta !== null && r.rendered.progressCenterDelta <= 1
-        ? ''
-        : '观看进度 and the refresh button are ' + r.rendered.progressCenterDelta + 'px off centre',
     ],
   },
   {
-    // The info button is the only way to the write details, and it really does reveal them.
+    // 不常用的操作和写入详情都收在「更多」里，展开后仍要放得下。
     file: 'harness-popup.html',
-    label: 'popup/notion-details',
+    label: 'popup/more',
     tabs: [null],
     before: async (page) => {
-      await page.click('[aria-label="写入详情"]');
+      await page.click('.flow-more > summary');
     },
-    expect: (r) => [r.rendered.details === 3 ? '' : `expected 3 detail lines, saw ${r.rendered.details}`],
+    expect: (r) => [
+      r.rendered.details === 3 ? '' : `expected 3 detail lines, saw ${r.rendered.details}`,
+      r.rendered.popupOverflow === 0 ? '' : `panel needs ${r.rendered.popupOverflow}px of scrolling`,
+    ],
+  },
+  {
+    // 失败：说清哪一步、为什么，主按钮就是重试。
+    file: 'harness-popup.html?idx=2',
+    label: 'popup/error',
+    tabs: [null],
+    expect: (r) => [
+      r.rendered.flow?.headline === '字幕没抓到' && r.rendered.flow.primary === '重试' && r.rendered.flow.error
+        ? ''
+        : `a failed step must say what failed and offer a retry: ${JSON.stringify(r.rendered.flow)}`,
+      r.rendered.popupOverflow === 0 ? '' : `panel needs ${r.rendered.popupOverflow}px of scrolling`,
+    ],
+  },
+  {
+    file: 'harness-popup.html?idx=1',
+    label: 'popup/running',
+    tabs: [null],
+    before: async (page) => {
+      await page.evaluate(() => { window.__seed.records[1].steps.analysis = { state: 'running' }; });
+      await page.waitForTimeout(1800);
+    },
+    expect: (r) => [
+      r.rendered.flow?.headline === '正在生成摘要…' && r.rendered.flow.primary === '整理中…'
+        ? ''
+        : `progress must show up without reopening the panel: ${JSON.stringify(r.rendered.flow)}`,
+    ],
   },
   {
     // The panel polls for step progress every 1.5s; typing must survive that poll.
@@ -371,7 +347,7 @@ const cases = [
     label: 'popup/no-notion',
     tabs: [null],
     expect: (r) => [
-      r.rendered.steps === 3 ? '' : `expected 字幕/AI摘要/我的记录 rows, saw ${r.rendered.steps}`,
+      r.rendered.flow?.steps && !r.rendered.flow.steps.includes('Notion') ? '' : `a disabled step must not be listed: ${JSON.stringify(r.rendered.flow)}`,
       r.rendered.popupOverflow === 0 ? '' : `panel needs ${r.rendered.popupOverflow}px of scrolling`,
       // 空的时候：虚线框、只有一行提示（图标在文字前）、右侧什么都不放。
       r.rendered.note?.shape === 'empty' && r.rendered.note?.border === 'dashed' && r.rendered.note?.boxes === 1
@@ -380,12 +356,12 @@ const cases = [
       r.rendered.note?.hintIconFirst === true && r.rendered.note?.hintInside === true && r.rendered.note?.hintBelowTabs === true && r.rendered.note?.hintAtInput === true
         ? ''
         : 'the empty-state hint must sit under the tabs, inside the box, icon first: ' + JSON.stringify(r.rendered.note),
-      r.rendered.note?.runLabel === '执行'
+      r.rendered.flow?.primary === '整理视频'
         ? ''
-        : 'the run button should read 执行: ' + JSON.stringify(r.rendered.note?.runLabel),
-      r.rendered.note?.rowValue === '' && r.rendered.note?.rowButtons === 0
+        : 'the run button should read 整理视频: ' + JSON.stringify(r.rendered.flow),
+      r.rendered.note?.status === ''
         ? ''
-        : 'the empty 我的记录 row must not repeat "还没有记录": ' + JSON.stringify(r.rendered.note),
+        : 'the empty 我的笔记 card must not repeat "还没有记录": ' + JSON.stringify(r.rendered.note),
     ],
   },
   {
@@ -399,12 +375,12 @@ const cases = [
       r.rendered.note?.shape === 'empty' && r.rendered.note?.border === 'dashed' && r.rendered.note?.hintInside === true && r.rendered.note?.hintBelowTabs === true
         ? ''
         : 'the empty note box must be a dashed box with the hint under the tabs: ' + JSON.stringify(r.rendered.note),
-      r.rendered.note?.runLabel === '执行'
+      r.rendered.flow?.primary === '整理视频'
         ? ''
-        : 'the run button should read 执行: ' + JSON.stringify(r.rendered.note?.runLabel),
-      r.rendered.note?.rowValue === '' && r.rendered.note?.rowButtons === 0
+        : 'the run button should read 整理视频: ' + JSON.stringify(r.rendered.flow),
+      r.rendered.note?.status === ''
         ? ''
-        : 'the empty 我的记录 row must not repeat "还没有记录": ' + JSON.stringify(r.rendered.note),
+        : 'the empty 我的笔记 card must not repeat "还没有记录": ' + JSON.stringify(r.rendered.note),
       r.rendered.popupOverflow === 0 ? '' : `panel needs ${r.rendered.popupOverflow}px of scrolling`,
     ],
   },
@@ -417,7 +393,7 @@ const cases = [
       await page.evaluate(() => {
         window.__beforeToast = document.body.scrollHeight;
       });
-      await page.click('.conn');
+      await page.getByRole('button', { name: '复制给 AI', exact: true }).click();
       await page.waitForSelector('.toast', { timeout: 8000 });
       await page.waitForTimeout(300);
     },

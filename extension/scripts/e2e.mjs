@@ -316,6 +316,13 @@ async function scenario(label, subtitleFactory, config = {}) {
       const options = await context.newPage();
       await options.goto(`chrome-extension://${extensionId()}/options.html`, { waitUntil: 'load' });
       await options.waitForSelector('.workspace-brand', { timeout: 10000 });
+      // 扩展一启动就会自动同步，可能早于上面的夹具路由注册而拿到「未登录」，随后进入 5 分钟退避。
+      // 像用户那样点一次重试，避免这个竞态让场景偶发超时。
+      await options.waitForFunction(async () => {
+        const { data } = await chrome.runtime.sendMessage({ type: 'history-status' });
+        if (data.state === 'error') await chrome.runtime.sendMessage({ type: 'sync-bilibili', force: true });
+        return data.state === 'done';
+      }, null, { timeout: 45000, polling: 1000 });
       // 默认打开即后台更新；等任务持久化完成，不再依赖旧的一次性 toast 回执。
       await options.waitForFunction(() => document.querySelector('.history-status')?.textContent.includes('上次更新于'), null, { timeout: 45000 });
       archiveToast = await options.evaluate(async () => (await chrome.runtime.sendMessage({type:'history-status'})).data.state);

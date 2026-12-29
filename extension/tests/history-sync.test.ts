@@ -1,8 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { HistorySync, HISTORY_JOB_KEY, RELATION_STALE_MS, SYNC_INTERVAL_MS } from '../src/lib/history-sync';
+import { HistorySync, HISTORY_JOB_KEY, RELATION_STALE_MS, SYNC_INTERVAL_MS, WATERMARK_KEY } from '../src/lib/history-sync';
 import { BiliClient, type BiliListVideo, type HistoryCursor } from '../src/lib/bili';
 import { MemoryStore, Repository, newRecord } from '../src/lib/store';
 import { inLibrary, historyTime } from '../src/lib/history';
+import { IDBFactory } from 'fake-indexeddb';
+import { HistoryDb, normalizeItem, type HistoryItem } from '../src/lib/history-db';
+import { ApiError } from '../src/lib/errors';
 import { makeInfo, jsonResponse } from './helpers';
 
 const item = (i: number): BiliListVideo => ({
@@ -170,7 +173,100 @@ describe('persistent history jobs', () => {
   });
 });
 
+describe('complete history coverage', () => {
+  const entry = (id: number, view_at: number, business: HistoryItem['business'] = 'archive') =>
+    normalizeItem({ id, business, bvid: business === 'archive' ? `BVtest${id}` : '', cid: id + 1, title: `t${id}`, view_at })!;
+  const withDb = (f: ReturnType<typeof fixture>) => {
+    const factory = new IDBFactory();
+    const db = new HistoryDb(() => factory);
+    return { db, job: new HistorySync(f.store, f.repo, f.client, f.relation, undefined, undefined, db) };
+  };
+
+  it('stores live rooms and articles that cannot become video records', async () => {
+    const f = fixture();
+    f.client.historyPage.mockResolvedValue({ items: [], entries: [entry(1, 100, 'live'), entry(2, 90, 'article')], more: false, cursor: undefined } as never);
+    const { db, job } = withDb(f);
+    const before = await f.repo.revision();
+    await job.start();
+    const status = await finish(job);
+    expect(status.count).toBe(2);
+    expect((await db.items()).map((item) => item.business).sort()).toEqual(['article', 'live']);
+    expect(await f.repo.revision()).toBeGreaterThan(before);
+  });
+
+  it('keeps paging through re-watched known videos until it passes the last synced time', async () => {
+    const f = fixture();
+    const { db, job } = withDb(f);
+    f.client.historyPage.mockResolvedValueOnce({ items: [], entries: [entry(1, 100), entry(2, 90)], more: false } as never);
+    await job.start(true);
+    await finish(job);
+    // 第一页全是已知视频的新观看；旧判断会在这里停下，漏掉第二页。
+    f.client.historyPage
+      .mockResolvedValueOnce({ items: [], entries: [entry(1, 300), entry(2, 290)], more: true, cursor: { max: 2, view_at: 290, business: 'archive' } } as never)
+      .mockResolvedValueOnce({ items: [], entries: [entry(3, 200), entry(1, 95)], more: true, cursor: { max: 1, view_at: 95, business: 'archive' } } as never);
+    f.client.historyPage.mockClear();
+    await job.start(true);
+    await finish(job);
+    expect(f.client.historyPage).toHaveBeenCalledTimes(2);
+    expect((await db.events()).some((event) => event.id === 3)).toBe(true);
+  });
+
+  it('starts over for a different account instead of trusting the old watermark', async () => {
+    const f = fixture();
+    await f.store.set({ [WATERMARK_KEY]: { mid: 2, viewAt: 9e9 } });
+    const { job } = withDb(f);
+    await job.start();
+    await finish(job);
+    expect(f.client.historyPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('walks likes and favourites every few hours, not on every history check', async () => {
+    const f = fixture();
+    const job = f.create();
+    await job.start();
+    await finish(job);
+    const saved = (await f.store.get([HISTORY_JOB_KEY]))[HISTORY_JOB_KEY] as Record<string, unknown>;
+    await f.store.set({ [HISTORY_JOB_KEY]: { ...saved, lastCompletedAt: Date.now() - SYNC_INTERVAL_MS - 1 } });
+    await job.start(false);
+    expect((await finish(job)).state).toBe('done');
+    expect(f.client.likedPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a deleted favourite instead of abandoning the folder', async () => {
+    const f = fixture();
+    f.client.favoritePage.mockResolvedValue({
+      items: [{ ...item(500), cid: 0, source: 'favorites' as const }, { ...item(501), source: 'favorites' as const }],
+      more: false,
+    });
+    f.client.view.mockRejectedValue(new ApiError('/view', 62002));
+    const job = f.create();
+    await job.start();
+    const status = await finish(job);
+    expect(status.warnings).toEqual(['部分已失效的视频未收入']);
+    expect(await f.repo.get('BVtest501:502')).toBeDefined();
+  });
+
+  it('backs off videos whose interactions cannot be read', async () => {
+    const f = fixture();
+    f.relation.mockRejectedValue(new Error('已失效'));
+    const job = f.create();
+    await job.start();
+    await finish(job);
+    const calls = f.relation.mock.calls.length;
+    await job.start(true);
+    await finish(job);
+    expect(f.relation).toHaveBeenCalledTimes(calls);
+  });
+});
+
 describe('B站 cursor protocol', () => {
+  it('treats a null list or a zeroed cursor as the end instead of failing or looping', async () => {
+    const page = (data: unknown) => new BiliClient(async () => jsonResponse({ code: 0, data })).historyPage({ max: 5, view_at: 5, business: 'archive' });
+    expect(await page({ list: null, cursor: { max: 0, view_at: 0, business: '' } })).toMatchObject({ items: [], entries: [], more: false });
+    const list = [{ history: { bvid: 'BVtest', oid: 12, cid: 34, business: 'archive' }, view_at: 123 }];
+    expect((await page({ list, cursor: { max: 0, view_at: 0, business: '' } })).more).toBe(false);
+    await expect(page({ cursor: {} })).rejects.toThrow('缺少 list');
+  });
   it('uses server cursor ID and time separately and treats progress=-1 as finished', async () => {
     const urls: URL[] = [];
     const client = new BiliClient(async (url) => {

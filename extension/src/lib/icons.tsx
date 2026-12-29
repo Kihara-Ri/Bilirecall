@@ -166,6 +166,25 @@ export function SiteMark({ site, size = 14 }: { site: 'bilibili' | 'youtube'; si
   );
 }
 
+/** 历史记录：时钟。线条图标，与导航文字同色。 */
+export function HistoryIcon({ size = 18 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </svg>
+  );
+}
+
+/** 知识库：书签页。 */
+export function LibraryIcon({ size = 18 }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M6 4h12a1 1 0 0 1 1 1v15l-7-4-7 4V5a1 1 0 0 1 1-1z" />
+    </svg>
+  );
+}
+
 /** Settings: bootstrap `gear`. */
 export function GearIcon({ size }: IconProps) {
   return svg(size, 20, (

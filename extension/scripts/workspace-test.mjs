@@ -31,7 +31,7 @@ try {
   }
   await page.getByRole('button', { name: '全部', exact: true }).click();
   await page.getByRole('searchbox', { name: '搜索历史' }).fill('不存在的标题');
-  check('search empty state', await page.getByText('没有找到相关视频', { exact: true }).isVisible());
+  check('search empty state', await page.getByText('没有找到相关记录', { exact: true }).isVisible());
   await page.getByRole('searchbox', { name: '搜索历史' }).fill('');
   // 大数据夹具：历史导入未收录，且精确观看位置可继续播放。
   await page.evaluate(() => {
@@ -57,8 +57,10 @@ try {
     'resume link uses exact current position',
     (await page.locator('.video-cover').first().getAttribute('href')).includes('t=30'),
   );
-  await page.getByRole('button', { name: /加载更多/ }).click();
-  check('load more appends the next batch', (await page.locator('.history-row').count()) === 80);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await page.waitForFunction(() => document.querySelectorAll('.history-row').length === 80);
+  checks.push('scrolling near the end loads the next batch');
+  check('toolbar stays reachable while scrolling', (await page.locator('.history-toolbar').boundingBox()).y === 0);
   await page.evaluate(() => window.scrollTo(0, 800));
   const scroll = await page.evaluate(() => window.scrollY);
   await page.evaluate(() => {
@@ -84,21 +86,40 @@ try {
     window.scrollTo(0, 0);
   });
   await page.locator('.row-menu summary').first().click();
+  await page.locator('.row-menu summary').nth(1).click();
+  check('opening a menu closes the previous one', (await page.locator('.row-menu[open]').count()) === 1);
+  // details 的 toggle 事件是异步派发的，监听器随后才挂上。
+  await page.waitForTimeout(50);
+  await page.keyboard.press('Escape');
+  check('Escape closes the menu', (await page.locator('.row-menu[open]').count()) === 0);
+  await page.keyboard.press('/');
+  check('slash focuses search', await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === '搜索历史'));
+  await page.keyboard.type('历史视频 0');
+  await page.waitForFunction(() => document.querySelectorAll('.history-row').length === 1);
   await page.getByRole('button', { name: '收录到知识库', exact: true }).first().click();
+  await page.waitForSelector('.row-action.saved');
   await page.getByRole('button', { name: '知识库', exact: true }).click();
   check('only explicit collection enters library', (await page.locator('.library-list > li').count()) === 1);
   await page.getByRole('button', { name: '历史记录', exact: true }).click();
-  page.once('dialog', (dialog) => dialog.dismiss());
+  check('filters survive switching pages', (await page.getByRole('searchbox', { name: '搜索历史' }).inputValue()) === '历史视频 0');
+  await page.getByRole('button', { name: '清除筛选', exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.history-row').length === 40);
   await page.locator('.row-menu summary').first().click();
   await page.getByRole('button', { name: '从本地历史移除', exact: true }).first().click();
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.confirm-dialog', { state: 'detached' });
   check('cancel removal preserves history', (await page.locator('.history-row').count()) === 40);
-  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('.row-menu summary').first().click();
   await page.getByRole('button', { name: '从本地历史移除', exact: true }).first().click();
+  check('destructive dialog focuses cancel', await page.evaluate(() => document.activeElement?.textContent === '取消'));
+  await page.locator('.confirm-dialog').getByRole('button', { name: '移除', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.video-title')?.textContent === '历史视频 1');
   await page.getByRole('button', { name: '知识库', exact: true }).click();
   check('history removal does not delete knowledge', (await page.locator('.library-list > li').count()) === 1);
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  check('single settings page has four main sections', (await page.locator('.settings-section h2').count()) === 4);
+  check('page is kept in the address', (await page.evaluate(() => location.hash)) === '#settings');
+  check('single settings page has five main sections', (await page.locator('.settings-section h2').count()) === 5);
+  check('history backup actions are available', (await page.getByRole('button', { name: /^(导出完整历史|导入历史)$/ }).count()) === 2);
   check('advanced settings initially collapsed', (await page.locator('details.advanced[open]').count()) === 0);
   const ai = page.getByRole('switch', { name: /自动生成摘要/ });
   await ai.uncheck();
@@ -137,6 +158,30 @@ try {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole('button', { name: '历史记录', exact: true }).click();
   await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-history.png') });
+  await page.getByLabel('时间范围', { exact: true }).selectOption('custom');
+  check('custom range reveals two dates', (await page.locator('.history-dates input[type=date]').count()) === 2);
+  await page.locator('.row-menu summary').first().click();
+  await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-menu.png') });
+  await page.getByRole('button', { name: '从本地历史移除', exact: true }).first().click();
+  await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-confirm.png') });
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-mobile.png') });
+  // 阅读页：摘要在字幕之前，笔记可以直接改，时间戳回到原视频。
+  await page.setViewportSize({ width: 1000, height: 900 });
+  const viewer = await browser.newPage({ viewport: { width: 1000, height: 900 } });
+  viewer.on('pageerror', (error) => errors.push(error.message));
+  await viewer.goto(pathToFileURL(path.join(root, '.tmp/shots/harness-viewer.html')).href + '?key=BV139bD6gEa8%3A40960721402');
+  await viewer.waitForSelector('.cues li');
+  check('summary and notes come before subtitles', (await viewer.locator('.viewer-section').evaluateAll((nodes) => nodes.map((node) => node.id).join())) === 'analysis,notes,subtitle');
+  check('cue timestamps link into the video', /[?&]t=4$/.test(await viewer.locator('a.cue-ts').nth(1).getAttribute('href')));
+  await viewer.locator('.viewer-search').fill('工具');
+  check('subtitle search highlights matches', (await viewer.locator('.cues mark').count()) > 0);
+  await viewer.getByRole('button', { name: '编辑', exact: true }).click();
+  await viewer.getByLabel('随笔', { exact: true }).fill('第一行\n第二行');
+  await viewer.getByRole('button', { name: '保存笔记', exact: true }).click();
+  await viewer.waitForFunction(() => document.querySelector('.toast')?.textContent.includes('笔记已保存'));
+  check('notes are saved and shown', JSON.parse(await viewer.evaluate(() => window.__noteSaved)).freeform === '第一行\n第二行' && (await viewer.locator('#notes .viewer-summary').textContent()) === '第一行\n第二行');
   check('no browser runtime errors', errors.length === 0);
   console.log(JSON.stringify({ passed: checks.length, checks }, null, 2));
 } finally {

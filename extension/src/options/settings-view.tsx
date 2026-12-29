@@ -1,6 +1,8 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import type { DeepPartial, Settings } from '../lib/types';
+import type { DeepPartial, Settings, VideoRecord } from '../lib/types';
+import type { HistoryDb } from '../lib/history-db';
+import { backupFilename, buildHistoryBackup, importBackup, parseBackup } from '../lib/history-backup';
 import { sendToBackground } from '../lib/messages';
 import type { SchemaReview } from '../lib/notion';
 import { downloadText } from '../lib/download';
@@ -78,15 +80,24 @@ async function ensureOrigin(url: string, purpose: string): Promise<string> {
 
 /** 服务关闭时保留配置但不铺开表单，协议解释只在需要时展开。 */
 export function SettingsView({
+  db,
+  records,
+  refresh,
   settings: s,
   patch,
   notify,
+  openHistory,
 }: {
+  db: HistoryDb;
+  records: VideoRecord[];
+  refresh: () => Promise<void>;
   settings: Settings;
   patch: (patch: DeepPartial<Settings>) => void;
   notify: (text: string, error?: boolean) => void;
+  openHistory: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const [notionStatus, setNotionStatus] = useState('尚未测试连接');
   const [connectionDetails, setConnectionDetails] = useState<string[]>([]);
   const [diagnostic, setDiagnostic] = useState('');
@@ -152,6 +163,70 @@ export function SettingsView({
     }
   }
 
+  const [historyNote, setHistoryNote] = useState('');
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [imported, setImported] = useState(false);
+  // 导入在这个页面里运行，中途关掉标签页会停在一半；让浏览器先问一句。
+  useEffect(() => {
+    if (!progress) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [Boolean(progress)]);
+  async function exportHistory() {
+    setBusy(true);
+    try {
+      const backup = await db.backup();
+      if (!backup.items.length && !records.some((record) => record.site === 'youtube')) throw new Error('还没有可以导出的历史');
+      downloadText(backupFilename(), buildHistoryBackup(backup, records), 'application/json');
+      setHistoryNote(`已导出 ${backup.items.length.toLocaleString('zh-CN')} 个内容、${backup.events.length.toLocaleString('zh-CN')} 条观看记录。`);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '导出失败', true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importHistory(file: File) {
+    setBusy(true);
+    setImported(false);
+    setHistoryNote('正在读取文件…');
+    try {
+      const backup = parseBackup(await file.text());
+      const result = await importBackup(db, backup, (done, total) => {
+        setProgress({ done, total });
+        setHistoryNote(`正在导入 ${done.toLocaleString('zh-CN')} / ${total.toLocaleString('zh-CN')}`);
+      });
+      // YouTube 历史存在 VideoRecord 里，由后台统一写入；分批发送，避免单条消息超时。
+      for (let start = 0; start < backup.youtube.length; start += 50) {
+        const sent = await sendToBackground({ type: 'import-youtube', items: backup.youtube.slice(start, start + 50) });
+        if (!sent.ok) throw new Error(`YouTube 历史只导入了一部分：${sent.error ?? '后台没有响应'}`);
+      }
+      const number = (value: number) => value.toLocaleString('zh-CN');
+      setHistoryNote(
+        [
+          `导入完成：新增 ${number(result.newItems)} 个内容、${number(result.newEvents)} 条观看记录`,
+          result.existing ? `${number(result.existing)} 条已存在` : '',
+          result.skipped ? `${number(result.skipped)} 条因为你删除过而跳过` : '',
+          result.invalid ? `${number(result.invalid)} 条数据不完整，没有导入` : '',
+          backup.youtube.length ? `YouTube ${number(backup.youtube.length)} 条` : '',
+        ]
+          .filter(Boolean)
+          .join('，') + '。',
+      );
+      setImported(true);
+      // 导入期间可以切去别的页面，完成时用全局提示告诉用户。
+      notify('历史导入完成');
+      await refresh();
+    } catch (error) {
+      setHistoryNote('');
+      notify(error instanceof Error ? error.message : '导入失败', true);
+    } finally {
+      setProgress(null);
+      setBusy(false);
+    }
+  }
+
   async function exportData(markdown = false) {
     const result = await sendToBackground<Array<{ path: string; content: string }>>({ type: 'export-bundle' });
     if (!result.ok || !result.data) {
@@ -191,8 +266,57 @@ export function SettingsView({
           checked={s.general.autoUpdateHistory}
           change={(value) => patch({ general: { autoUpdateHistory: value } })}
         >
-          打开历史页时，超过 5 分钟未更新便检查最新记录。
+          浏览器开着时，后台每 5 分钟检查一次最新记录。
         </Toggle>
+      </section>
+      <section class="settings-section">
+        <h2>备份与导出</h2>
+        <div class="setting-description history-backup">
+          <strong>完整观看历史</strong>
+          <p>
+            历史只存在这台电脑的浏览器里，卸载扩展会一并删除，建议定期导出。可以导入 Recall
+            的备份，或「Bilibili 无限历史记录」导出的 JSON，重复导入不会重复。
+          </p>
+          <div class="settings-actions">
+            <button disabled={busy} onClick={() => void exportHistory()}>
+              导出完整历史
+            </button>
+            <button disabled={busy} onClick={() => picker.current?.click()}>
+              导入历史
+            </button>
+            <input
+              ref={picker}
+              type="file"
+              accept=".json,application/json"
+              aria-label="选择历史备份文件"
+              hidden
+              onChange={(event) => {
+                const input = event.currentTarget;
+                const file = input.files?.[0];
+                // 清空后再次选择同一个文件也能触发。
+                input.value = '';
+                if (file) void importHistory(file);
+              }}
+            />
+          </div>
+          {progress && <progress aria-label="导入进度" value={progress.done} max={progress.total} />}
+          <p class="backup-note" role="status">
+            {historyNote}
+          </p>
+          {imported && (
+            <button class="text-button" onClick={openHistory}>
+              查看历史记录
+            </button>
+          )}
+        </div>
+        <div class="setting-description">
+          <strong>知识库</strong>
+          <p>只含已收录的视频，附字幕、摘要和笔记，适合交给 AI 或存进笔记软件。</p>
+          <div class="settings-actions">
+            <button onClick={() => void exportData(true)}>导出 Markdown</button>
+            <button onClick={() => void exportData()}>导出知识库包</button>
+          </div>
+        </div>
       </section>
       <section class="settings-section">
         <h2>知识库</h2>
@@ -382,11 +506,6 @@ export function SettingsView({
             </button>
           </>
         )}
-        <h3>数据导出</h3>
-        <div class="settings-actions">
-          <button onClick={() => void exportData()}>导出知识库包</button>
-          <button onClick={() => void exportData(true)}>导出 Markdown</button>
-        </div>
         <details class="advanced">
           <summary>诊断</summary>
           <button disabled={busy} onClick={() => void test('test-relation')}>
@@ -398,8 +517,6 @@ export function SettingsView({
             </p>
           )}
         </details>
-        <h3>本地数据清理</h3>
-        <p class="quiet">在历史记录或知识库的更多菜单中逐条移除；不影响 B站历史和已有 Notion 页面。</p>
       </details>
     </section>
   );

@@ -139,6 +139,8 @@ export interface VideoRecord {
   tags: string[];
   actions: ActionState;
   relation?: RelationState;
+  /** 最近一次尝试读取互动状态的时间（成功或失败）；失效视频靠它退避，不会每轮都重试。 */
+  relationTriedAt?: number;
   watched: WatchStats;
   /** B站 返回的最近观看位置，不是累计观看秒数；独立保存以免其他来源合并时清掉。 */
   history?: { watchedAt: number; position: number; finished: boolean; hidden?: boolean };

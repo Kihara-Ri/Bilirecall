@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { videoUrlAt } from '../lib/history';
+import { draftToNotes, notesToDraft, type NoteDraft } from '../lib/notes';
+import { openWorkspace } from '../lib/open-page';
 import { agentBrief, recordToAgentJson, recordToMarkdown, sanitizeFilename } from '../lib/export';
 import { downloadText } from '../lib/download';
 import { sendToBackground } from '../lib/messages';
 import { normalizeCoverUrl } from '../lib/media';
-import { outlineEntries, outlineLabel } from '../lib/outline';
+import { outlineEntries, outlineLabel, outlineStamp, type OutlineEntry } from '../lib/outline';
 import { formatTimestamp, segmentsToSrt } from '../lib/subtitle';
+import type { PipelineStep } from '../lib/messages';
 import type { VideoRecord } from '../lib/types';
-
-const stamp = (seconds: number): string => {
-  const total = Math.max(0, Math.floor(seconds));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
-};
 
 const duration = (seconds?: number): string => {
   if (!seconds) return '';
@@ -23,13 +20,56 @@ const duration = (seconds?: number): string => {
 
 const CUES_PAGE = 300;
 
+function Header({ children }: { children?: ComponentChildren }) {
+  return (
+    <div class="viewer-header">
+      <header class="app-header">
+        <button class="brand" title="回到知识库" onClick={() => void openWorkspace('library')}>
+          <span class="brand-mark" aria-hidden="true" />
+          <span class="brand-name">Recall</span>
+        </button>
+        <div class="header-actions">{children}</div>
+      </header>
+    </div>
+  );
+}
+
+/** 把搜索词标出来；不区分大小写，原文照旧显示。 */
+function Highlighted({ text, needle }: { text: string; needle: string }) {
+  const word = needle.trim();
+  const at = word ? text.toLowerCase().indexOf(word.toLowerCase()) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark>{text.slice(at, at + word.length)}</mark>
+      <Highlighted text={text.slice(at + word.length)} needle={word} />
+    </>
+  );
+}
+
+function OutlineLine({ record, entry }: { record: VideoRecord; entry: OutlineEntry }) {
+  const label = outlineStamp(entry);
+  if (!label || entry.from === undefined) return <>{outlineLabel(entry)}</>;
+  return (
+    <>
+      <a class="outline-ts" href={videoUrlAt(record, entry.from)} target="_blank" rel="noreferrer" title="从这里播放">
+        {label}
+      </a>
+      {entry.text}
+    </>
+  );
+}
+
 export function Viewer() {
   const key = useMemo(() => new URLSearchParams(location.search).get('key') ?? '', []);
   const [record, setRecord] = useState<VideoRecord | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(CUES_PAGE);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<PipelineStep | 'notes' | ''>('');
+  const [notice, setNotice] = useState('');
+  const [draft, setDraft] = useState<NoteDraft | null>(null);
 
   async function load() {
     if (!key) {
@@ -57,7 +97,20 @@ export function Viewer() {
     if (!record || !location.hash) return;
     const target = document.querySelector(location.hash);
     if (target) setTimeout(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-  }, [record]);
+  }, [Boolean(record)]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  // 笔记写到一半关页面时先问一句。
+  useEffect(() => {
+    if (!draft) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [Boolean(draft)]);
 
   const segments = record?.subtitle?.segments ?? [];
   const filtered = useMemo(() => {
@@ -66,34 +119,36 @@ export function Viewer() {
     return segments.filter((segment) => segment.content.toLowerCase().includes(needle));
   }, [segments, query]);
 
-  async function fetchSubtitle() {
+  async function runStep(step: PipelineStep, failure: string) {
     if (!record) return;
-    setBusy(true);
-    const result = await sendToBackground({ type: 'sync-now', key: record.key, step: 'subtitle' });
-    setBusy(false);
+    setBusy(step);
+    const result = await sendToBackground({ type: 'sync-now', key: record.key, step });
+    setBusy('');
+    setError(result.ok ? '' : (result.error ?? failure));
+    if (result.ok) await load();
+  }
+
+  async function saveNotes() {
+    if (!record || !draft) return;
+    setBusy('notes');
+    const notes = draftToNotes(draft);
+    const result = await sendToBackground({ type: 'save-notes', key: record.key, notes });
+    setBusy('');
     if (!result.ok) {
-      setError(result.error ?? '抓取字幕失败');
+      // 草稿留在框里，可以直接再存一次。
+      setError(result.error ?? '笔记保存失败，内容还在编辑框里');
       return;
     }
     setError('');
-    await load();
+    setRecord({ ...record, userNotes: notes });
+    setDraft(null);
+    setNotice('笔记已保存');
   }
 
   if (error && !record) {
     return (
       <div class="app">
-        <header class="app-header">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true" />
-            <div>
-              <div class="brand-name">Recall</div>
-              <div class="brand-sub">字幕与摘要</div>
-            </div>
-          </div>
-          <div class="header-actions">
-            <button onClick={() => void chrome.runtime.openOptionsPage()}>全部记录</button>
-          </div>
-        </header>
+        <Header />
         <div class="content">
           <div class="empty">
             <div class="empty-icon">◎</div>
@@ -121,23 +176,13 @@ export function Viewer() {
 
   return (
     <div class="app">
-      <header class="app-header">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true" />
-          <div>
-            <div class="brand-name">Recall</div>
-            <div class="brand-sub">字幕与摘要</div>
-          </div>
-        </div>
-        <div class="header-actions">
-          <button class="ghost" onClick={() => void chrome.runtime.openOptionsPage()}>
-            全部记录
-          </button>
-          <a class="button" href={record.url} target="_blank" rel="noreferrer">
-            打开 B站
-          </a>
-        </div>
-      </header>
+      <Header>
+        <nav class="viewer-nav" aria-label="本页内容">
+          <a href="#analysis">摘要</a>
+          <a href="#notes">笔记</a>
+          <a href="#subtitle">字幕</a>
+        </nav>
+      </Header>
 
       <main class="viewer">
         <section class="viewer-hero">
@@ -158,101 +203,45 @@ export function Viewer() {
           <div class="viewer-actions">
             <button
               class="primary"
-              onClick={() => {
-                void navigator.clipboard.writeText(agentBrief(record));
-              }}
+              onClick={() =>
+                void navigator.clipboard.writeText(agentBrief(record)).then(
+                  () => setNotice('已复制，粘进对话即可'),
+                  () => setError('复制失败，请重试'),
+                )
+              }
             >
               复制给 AI
             </button>
+            <a class="button" href={record.url} target="_blank" rel="noreferrer">
+              打开{record.site === 'youtube' ? ' YouTube' : ' B站'}
+            </a>
             {record.steps.notion.url && (
               <a class="button" href={record.steps.notion.url} target="_blank" rel="noreferrer">
                 打开 Notion
               </a>
             )}
-            <nav class="viewer-nav">
-              <a href="#subtitle">字幕</a>
-              <a href="#analysis">AI 摘要</a>
-              <a href="#notes">我的笔记</a>
-            </nav>
           </div>
         </section>
 
-        {error && <div class="toast bad">{error}</div>}
-
-        <section class="card viewer-section" id="subtitle">
-          <div class="viewer-section-head">
-            <h2 class="viewer-h2">字幕</h2>
-            <div class="actions">
-              <input
-                class="viewer-search"
-                placeholder="在字幕中搜索…"
-                value={query}
-                onInput={(e) => {
-                  setQuery((e.target as HTMLInputElement).value);
-                  setLimit(CUES_PAGE);
-                }}
-              />
-              {subtitle ? (
-                <>
-                  <button
-                    onClick={() => downloadText(`${record.bvid}.srt`, segmentsToSrt(subtitle.segments), 'application/x-subrip')}
-                  >
-                    下载 SRT
-                  </button>
-                  <button onClick={() => downloadText(`${record.bvid}.txt`, subtitle.plainText)}>下载 TXT</button>
-                  <button
-                    class="ghost"
-                    onClick={() => downloadText(`${sanitizeFilename(record.title)}.md`, recordToMarkdown(record), 'text/markdown')}
-                  >
-                    Markdown
-                  </button>
-                  <button
-                    class="ghost"
-                    onClick={() => downloadText(`${record.bvid}.json`, JSON.stringify(recordToAgentJson(record), null, 2), 'application/json')}
-                  >
-                    JSON
-                  </button>
-                </>
-              ) : (
-                <button class="primary" disabled={busy} onClick={() => void fetchSubtitle()}>
-                  {busy ? '抓取中…' : '抓取字幕'}
-                </button>
-              )}
-            </div>
+        {error && (
+          <div class="toast bad" role="alert" title="点一下关闭" onClick={() => setError('')}>
+            {error}
           </div>
-
-          {subtitle ? (
-            <>
-              <p class="viewer-sub">
-                {subtitle.track.label} · {subtitle.track.language} · 来源 {subtitle.track.source} · 独立一致读取{' '}
-                {subtitle.observations} 次 · SHA-256 <code>{subtitle.digest.slice(0, 16)}…</code> ·{' '}
-                {new Date(subtitle.fetchedAt).toLocaleString()}
-              </p>
-              {subtitle.warnings.length > 0 && <p class="viewer-warn">注意：{subtitle.warnings.join('；')}</p>}
-              <ol class="cues">
-                {filtered.slice(0, limit).map((segment, index) => (
-                  <li key={index}>
-                    <span class="cue-ts">{formatTimestamp(segment.from).slice(0, 8)}</span>
-                    <span class="cue-text">{segment.content}</span>
-                  </li>
-                ))}
-              </ol>
-              {filtered.length > limit && (
-                <button class="block" onClick={() => setLimit(limit + 1000)}>
-                  显示更多（还有 {filtered.length - limit} 段）
-                </button>
-              )}
-              {filtered.length === 0 && <p class="hint">没有匹配「{query}」的字幕。</p>}
-              <p class="viewer-sub">共 {subtitle.segments.length} 段{query ? `，匹配 ${filtered.length} 段` : ''}。</p>
-            </>
-          ) : (
-            <p class="hint">还没有字幕。点击上方「抓取字幕」获取。</p>
-          )}
-        </section>
+        )}
+        {!error && notice && (
+          <div class="toast ok" role="status">
+            {notice}
+          </div>
+        )}
 
         <section class="card viewer-section" id="analysis">
           <div class="viewer-section-head">
             <h2 class="viewer-h2">AI 摘要</h2>
+            {!analysis && subtitle && (
+              <button class="primary" disabled={Boolean(busy)} onClick={() => void runStep('analysis', '生成摘要失败')}>
+                {busy === 'analysis' ? '生成中…' : '生成摘要'}
+              </button>
+            )}
             {analysis && (
               <div class="actions">
                 <button
@@ -291,7 +280,9 @@ export function Viewer() {
                   <h3 class="viewer-h3">分段提纲</h3>
                   <ul class="viewer-list">
                     {outlineEntries(analysis.outline, record.subtitle?.segments ?? []).map((entry, index) => (
-                      <li key={index}>{outlineLabel(entry)}</li>
+                      <li key={index}>
+                        <OutlineLine record={record} entry={entry} />
+                      </li>
                     ))}
                   </ul>
                 </>
@@ -314,15 +305,43 @@ export function Viewer() {
               </p>
             </>
           ) : (
-            <p class="hint">还没有摘要。在设置里启用 AI 摘要后，用弹窗的「执行未完成步骤」生成。</p>
+            <p class="hint">{subtitle ? '还没有摘要。需要先在设置里启用 AI 摘要。' : '有了字幕才能生成摘要。'}</p>
           )}
         </section>
 
         <section class="card viewer-section" id="notes">
           <div class="viewer-section-head">
             <h2 class="viewer-h2">我的笔记</h2>
+            {!draft && <button onClick={() => setDraft(notesToDraft(notes))}>编辑</button>}
           </div>
-          {notes.highlights.length || notes.questions.length || notes.freeform.trim() ? (
+          {draft ? (
+            <div class="note-form">
+              {(
+                [
+                  ['highlights', '印象深刻（一行一条）'],
+                  ['questions', '待思考（一行一条）'],
+                  ['freeform', '随笔'],
+                ] as const
+              ).map(([field, label]) => (
+                <label key={field}>
+                  {label}
+                  <textarea
+                    rows={3}
+                    value={draft[field]}
+                    onInput={(event) => setDraft({ ...draft, [field]: event.currentTarget.value })}
+                  />
+                </label>
+              ))}
+              <div class="actions">
+                <button class="primary" disabled={busy === 'notes'} onClick={() => void saveNotes()}>
+                  {busy === 'notes' ? '保存中…' : '保存笔记'}
+                </button>
+                <button class="ghost" onClick={() => setDraft(null)}>
+                  取消
+                </button>
+              </div>
+            </div>
+          ) : notes.highlights.length || notes.questions.length || notes.freeform.trim() ? (
             <>
               {notes.highlights.length > 0 && (
                 <>
@@ -344,10 +363,96 @@ export function Viewer() {
                   </ul>
                 </>
               )}
-              {notes.freeform.trim() && <p class="viewer-summary">{notes.freeform}</p>}
+              {notes.freeform.trim() && (
+                <>
+                  <h3 class="viewer-h3">随笔</h3>
+                  <p class="viewer-summary pre">{notes.freeform}</p>
+                </>
+              )}
             </>
           ) : (
-            <p class="hint">还没有笔记。可以在弹窗的「随手记」里写。</p>
+            <p class="hint">还没有笔记。</p>
+          )}
+        </section>
+
+        <section class="card viewer-section" id="subtitle">
+          <div class="viewer-section-head">
+            <h2 class="viewer-h2">字幕</h2>
+            <div class="actions">
+              {subtitle && <input
+                type="search"
+                class="viewer-search"
+                aria-label="在字幕中搜索"
+                placeholder="在字幕中搜索…"
+                value={query}
+                onInput={(e) => {
+                  setQuery((e.target as HTMLInputElement).value);
+                  setLimit(CUES_PAGE);
+                }}
+              />}
+              {subtitle ? (
+                <>
+                  <button
+                    onClick={() => downloadText(`${record.bvid}.srt`, segmentsToSrt(subtitle.segments), 'application/x-subrip')}
+                  >
+                    下载 SRT
+                  </button>
+                  <button onClick={() => downloadText(`${record.bvid}.txt`, subtitle.plainText)}>下载 TXT</button>
+                  <button
+                    class="ghost"
+                    onClick={() => downloadText(`${sanitizeFilename(record.title)}.md`, recordToMarkdown(record), 'text/markdown')}
+                  >
+                    Markdown
+                  </button>
+                  <button
+                    class="ghost"
+                    onClick={() => downloadText(`${record.bvid}.json`, JSON.stringify(recordToAgentJson(record), null, 2), 'application/json')}
+                  >
+                    JSON
+                  </button>
+                </>
+              ) : (
+                <button class="primary" disabled={Boolean(busy)} onClick={() => void runStep('subtitle', '抓取字幕失败')}>
+                  {busy === 'subtitle' ? '抓取中…' : '抓取字幕'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {subtitle ? (
+            <>
+              <p class="viewer-sub">
+                {subtitle.track.label} · 共 {subtitle.segments.length} 段{query ? `，匹配 ${filtered.length} 段` : ''}。点时间从那里开始播放。
+              </p>
+              {subtitle.warnings.length > 0 && <p class="viewer-warn">注意：{subtitle.warnings.join('；')}</p>}
+              <ol class="cues">
+                {filtered.slice(0, limit).map((segment, index) => (
+                  <li key={index}>
+                    <a class="cue-ts" href={videoUrlAt(record, segment.from)} target="_blank" rel="noreferrer">
+                      {formatTimestamp(segment.from).slice(0, 8)}
+                    </a>
+                    <span class="cue-text">
+                      <Highlighted text={segment.content} needle={query} />
+                    </span>
+                  </li>
+                ))}
+              </ol>
+              {filtered.length > limit && (
+                <button class="block" onClick={() => setLimit(limit + 1000)}>
+                  显示更多（还有 {filtered.length - limit} 段）
+                </button>
+              )}
+              {filtered.length === 0 && <p class="hint">没有匹配「{query}」的字幕。</p>}
+              <details class="viewer-tech">
+                <summary>字幕来源</summary>
+                <p>
+                  {subtitle.track.language} · 来源 {subtitle.track.source} · 独立一致读取 {subtitle.observations} 次 ·{' '}
+                  {new Date(subtitle.fetchedAt).toLocaleString()} · SHA-256 {subtitle.digest.slice(0, 16)}…
+                </p>
+              </details>
+            </>
+          ) : (
+            <p class="hint">还没有字幕。</p>
           )}
         </section>
       </main>

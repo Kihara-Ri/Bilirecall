@@ -1,6 +1,7 @@
 import { archiveOf } from '../lib/archive';
 import { HistorySync } from '../lib/history-sync';
-import { inLibrary } from '../lib/history';
+import { HistoryDb, type HistoryItem } from '../lib/history-db';
+import { historyTime, inLibrary } from '../lib/history';
 import { BiliClient, type VideoInfo } from '../lib/bili';
 import { YouTubeClient, type TranscriptContext, type YouTubeVideoInfo } from '../lib/youtube';
 import { identityKeyOf, sanitizeActionSignal, sanitizePageActions, sanitizeSnapshot, sanitizeTranscript, sanitizeVideo, sanitizeWatch } from '../lib/bridge';
@@ -40,6 +41,7 @@ const store = new ChromeStorageStore();
 const repo = new Repository(store);
 const bili = new BiliClient(browserFetch);
 const youtube = new YouTubeClient(browserFetch);
+const historyDb = new HistoryDb();
 
 const snapshots = new Map<number, PageSnapshotPayload>();
 const videos = new Map<number, PageVideoPayload>();
@@ -75,7 +77,7 @@ const historySync = new HistorySync(store, repo, bili, async (bvid, aid) => {
   // 互动状态无批量接口，逐项间隔限速；失败也不立刻并发重试。
   await new Promise(resolve => setTimeout(resolve, 350));
   return fetchActions(bvid, aid);
-}, withRecord, youtube);
+}, withRecord, youtube, historyDb);
 let historyRunning = false;
 
 /**
@@ -113,6 +115,72 @@ async function ensureHistoryTick(): Promise<void> {
   if ((await repo.getSettings()).general.autoUpdateHistory) await historySync.start(false);
   await runHistoryBatches();
   await ensureHistoryAlarm();
+}
+
+/** 只隐藏历史，不动字幕、摘要与笔记；记下当时的观看时间，之后重新观看会再次出现。 */
+async function hideRecord(key: string): Promise<void> {
+  await withRecord(key, async () => {
+    const record = await repo.get(key);
+    if (!record) return;
+    record.history = {
+      position: record.history?.position ?? 0,
+      finished: record.history?.finished ?? false,
+      watchedAt: historyTime(record),
+      hidden: true,
+    };
+    await repo.upsert(record);
+  });
+}
+
+async function hideRecords(bvid: string): Promise<void> {
+  if (!bvid) return;
+  for (const record of await repo.list()) if (record.site !== 'youtube' && record.bvid === bvid) await hideRecord(record.key);
+}
+
+async function rewindRecords(item: HistoryItem): Promise<void> {
+  const watchedAt = item.view_at * 1000;
+  for (const { key, bvid, site } of await repo.list()) {
+    if (site === 'youtube' || bvid !== item.bvid) continue;
+    await withRecord(key, async () => {
+      const record = await repo.get(key);
+      if (!record?.history || record.history.watchedAt <= watchedAt) return;
+      record.history = { ...record.history, watchedAt, position: Math.max(0, item.progress), finished: item.progress === -1 };
+      await repo.upsert(record);
+    });
+  }
+}
+
+/** 历史库里的视频第一次被收录时，为它建立 VideoRecord；返回已有或新建记录的 key。 */
+async function recordKeyForItem(contentKey: string | undefined): Promise<string | undefined> {
+  const item = contentKey ? await historyDb.item(contentKey) : undefined;
+  if (!item || item.business !== 'archive' || !item.bvid) return undefined;
+  const existing = (await repo.list()).filter((record) => record.site !== 'youtube' && record.bvid === item.bvid);
+  const match = existing.find((record) => record.cid === item.cid) ?? existing[0];
+  if (match) return match.key;
+  // 少数旧记录没有 cid；key 里必须有它，否则之后打开视频页会另建一条重复记录。
+  const cid = item.cid || (await bili.view(item.bvid)).cid;
+  const key = `${item.bvid}:${cid}`;
+  await withRecord(key, async () => {
+    if (await repo.get(key)) return;
+    const watchedAt = item.view_at * 1000;
+    const record = newRecord({
+      bvid: item.bvid,
+      aid: item.id,
+      cid,
+      title: item.title,
+      owner: item.author_name,
+      ownerMid: item.author_mid || undefined,
+      cover: item.cover,
+      category: item.tag_name || undefined,
+      duration: item.duration,
+      url: `https://www.bilibili.com/video/${item.bvid}/`,
+    });
+    record.watched = { ...record.watched, firstAt: watchedAt, lastAt: watchedAt, secondsWatched: Math.max(0, item.progress), completed: item.progress === -1 };
+    record.history = { watchedAt, position: Math.max(0, item.progress), finished: item.progress === -1 };
+    record.archive = { origins: ['history'], seenAt: {}, archivedAt: Date.now() };
+    await repo.upsert(record);
+  });
+  return key;
 }
 
 /** Thrown when a step is intentionally not executed (config off / already done). */
@@ -375,7 +443,7 @@ async function runSubtitleStep(record: VideoRecord, settings: Settings): Promise
 async function runAnalysisStep(record: VideoRecord, settings: Settings): Promise<void> {
   if (!aiUsable(settings)) throw new StepSkipped('未启用 AI 摘要');
   const subtitle = record.subtitle;
-  if (!subtitle) throw new StepBlocked('还没有字幕，请先完成第 1 步');
+  if (!subtitle) throw new StepBlocked('还没有字幕，请先获取字幕');
   await setStep(record, 'analysis', { state: 'running', error: undefined });
   let analysis;
   try {
@@ -402,7 +470,7 @@ async function runAnalysisStep(record: VideoRecord, settings: Settings): Promise
 async function runNotionStep(record: VideoRecord, settings: Settings): Promise<void> {
   if (!notionUsable(settings)) throw new StepSkipped(`无法写入 Notion：${notionMissing(settings.notion)}`);
   const subtitle = record.subtitle;
-  if (!subtitle) throw new StepBlocked('还没有字幕，请先完成第 1 步');
+  if (!subtitle) throw new StepBlocked('还没有字幕，请先获取字幕');
   // The cover is part of the page, and the write happens now: top it up even if the capture path
   // already considered the metadata complete.
   await ensureMetadata(record, { force: true });
@@ -750,7 +818,7 @@ async function handleContent(message: ContentMessage, sender: chrome.runtime.Mes
       completed: payload.completed,
       lastAt: payload.at,
     });
-    if (payload.position !== undefined) base.history = { ...base.history, watchedAt: payload.at, position: payload.position, finished: Boolean((video?.duration || base.duration) && payload.position / (video?.duration || base.duration || 1) >= 0.9) };
+    if (payload.position !== undefined) base.history = { ...base.history, hidden: undefined, watchedAt: payload.at, position: payload.position, finished: Boolean((video?.duration || base.duration) && payload.position / (video?.duration || base.duration || 1) >= 0.9) };
     if (video) {
       base.title = video.title || base.title;
       base.owner = video.owner || base.owner;
@@ -973,16 +1041,42 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
       void runHistoryBatches();
       return { ok: true, data: status };
     }
-    case 'collect-record':
-    case 'hide-history':
-      return withRecord(request.key, async () => {
-        const record = await repo.get(request.key);
+    case 'collect-record': {
+      const key = request.key ?? (await recordKeyForItem(request.contentKey));
+      if (!key) return { ok: false, error: '只有普通视频可以收录到知识库' };
+      return withRecord(key, async () => {
+        const record = await repo.get(key);
         if (!record) return { ok: false, error: '记录不存在' };
-        if (request.type === 'collect-record') record.library = { saved: true };
-        else record.history = { watchedAt: record.history?.watchedAt ?? 0, position: record.history?.position ?? 0, finished: record.history?.finished ?? false, hidden: true };
-        await repo.upsert(record);
-        return { ok: true, data: record };
+        record.library = { saved: true };
+        return { ok: true, data: await repo.upsert(record) };
       });
+    }
+    case 'hide-history': {
+      const item = request.contentKey ? await historyDb.item(request.contentKey) : undefined;
+      if (item) {
+        await historyDb.removeContent(item.content_key);
+        await hideRecords(item.bvid);
+      } else if (request.key) await hideRecord(request.key);
+      else return { ok: false, error: '记录不存在' };
+      await repo.touch();
+      return { ok: true };
+    }
+    case 'remove-viewing': {
+      const item = await historyDb.item(request.contentKey);
+      await historyDb.removeEvents(request.events);
+      const left = await historyDb.item(request.contentKey);
+      if (item?.bvid) {
+        if (!left) await hideRecords(item.bvid);
+        // 本机记录可能正停在刚删掉的那次观看上，退回到剩下的最近一次，否则列表仍显示它的时间。
+        else if (left.view_at < item.view_at) await rewindRecords(left);
+      }
+      await repo.touch();
+      return { ok: true };
+    }
+    case 'import-youtube': {
+      await historySync.mergeYouTube(request.items);
+      return { ok: true };
+    }
     case 'check-notion': {
       // "Is this video still a page in my knowledge base?" — the local record can be wrong
       // because a page may have been deleted (or renamed away) in Notion.

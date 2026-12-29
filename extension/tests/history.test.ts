@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { newRecord } from '../src/lib/store';
 import { makeInfo } from './helpers';
-import { historyTime, historyGroups, interaction, inLibrary, ownerHomeUrl, ownerLinkTitle, playbackUrl } from '../src/lib/history';
+import { historyTime, interaction, inLibrary, ownerHomeUrl, ownerLinkTitle, playbackUrl } from '../src/lib/history';
+import { buildEntries, filterEntries, groupByDay } from '../src/lib/history-entries';
+import type { HistoryFilter } from '../src/lib/history';
+import type { VideoRecord } from '../src/lib/types';
 import { applyArchiveItem, applyYouTubeHistoryItem } from '../src/lib/archive';
+
+const historyGroups = (records: VideoRecord[], filter: HistoryFilter) =>
+  groupByDay(filterEntries(buildEntries([], records), { filter, kind: 'all', text: '', from: '', to: '' }));
 
 describe('history presentation contract', () => {
   it('does not present import timestamps as watch dates', () => {
@@ -35,7 +41,7 @@ describe('history presentation contract', () => {
     const groups = historyGroups([merged], 'all');
     expect(groups).toHaveLength(1);
     expect(groups[0].label).toBe('无观看时间');
-    expect(groups[0].records[0].key).toBe('yt:dQw4w9WgXcQ');
+    expect(groups[0].entries[0].id).toBe('yt:dQw4w9WgXcQ');
   });
 
   it('uses the site-asserted watch time for youtube records without local playback evidence', () => {

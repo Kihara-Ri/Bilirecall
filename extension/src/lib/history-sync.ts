@@ -1,4 +1,7 @@
 import type { BiliClient, BiliListVideo, HistoryCursor, ListPage } from './bili';
+import { ApiError } from './errors';
+import type { HistoryDb } from './history-db';
+import { activityAt } from './archive';
 import type { YouTubeClient, YouTubeHistoryVideo } from './youtube';
 import { applyArchiveItem, applyYouTubeHistoryItem } from './archive';
 import { inLibrary } from './history';
@@ -10,6 +13,16 @@ export const HISTORY_JOB_KEY = 'history-sync-job';
 export const SYNC_INTERVAL_MS = 300_000;
 /** 互动状态（赞/币/藏）的刷新周期：每次同步只补查比这更旧的记录，避免整库重刷拖慢历史对齐。 */
 export const RELATION_STALE_MS = 6 * 60 * 60 * 1000;
+/** 只刷新最近看过的旧记录：更早的互动几乎不会再变，整库重刷会拖上几小时并招来风控。 */
+export const RELATION_ACTIVE_MS = 30 * 24 * 60 * 60 * 1000;
+/** 每轮最多补查多少条互动，剩下的留给下一轮，保证历史始终能按时对齐。 */
+export const RELATION_BATCH = 200;
+/** 点赞与收藏列表要逐页走完，几小时一次足够；历史本身仍是每 5 分钟一次。 */
+export const LISTS_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** 上次完整同步到的最新观看时间，按账号记录。 */
+export const WATERMARK_KEY = 'history-watermark';
+/** 视频已删除 / 不可见 / 审核中：跳过这一条，不能让一个失效收藏卡住整个收藏夹。 */
+const GONE_CODES = new Set([-404, 62002, 62004, 62012]);
 /** 每轮同步最多拉多少页 YouTube 历史（feed 首页 + browse 续页），防止首装一次拖回几千条。 */
 export const YOUTUBE_HISTORY_MAX_PAGES = 3;
 type Phase = 'yt-history' | 'history' | 'likes' | 'favorites' | 'relations' | 'done';
@@ -33,6 +46,11 @@ interface Job extends HistorySyncStatus {
   ytContinuation?: string;
   ytPages: number;
   startedAt: number;
+  /** 本轮见到的最新观看时间（秒）；历史阶段走完才写成水位。 */
+  newestViewAt?: number;
+  /** 点赞 / 收藏列表上次走完的时间。 */
+  listsAt?: number;
+  forced?: boolean;
   /** 上次失败的时刻，与 lastCompletedAt 共同决定自动重试的退避窗口。 */
   failedAt?: number;
 }
@@ -60,6 +78,8 @@ const initial = (): Job => ({
 /** 每次 tick 只处理一页或少量互动。进度存在 storage；SW 休眠后 alarm 可以安全重放当前页。 */
 export class HistorySync {
   private serial: Promise<unknown> = Promise.resolve();
+  /** BV → 记录 key。每页都整库重读一次在大归档里是主要开销；SW 重启或新一轮开始时重建。 */
+  private keysByBvid?: Map<string, string>;
   constructor(
     private readonly store: KeyValueStore,
     private readonly repo: Repository,
@@ -67,6 +87,7 @@ export class HistorySync {
     private readonly relation: (bvid: string, aid: number) => Promise<RelationSnapshot>,
     private readonly lock: <T>(key: string, fn: () => Promise<T>) => Promise<T> = (_key, fn) => fn(),
     private readonly youtube?: YouTubePages,
+    private readonly db?: Pick<HistoryDb, 'merge'>,
   ) {}
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -99,8 +120,11 @@ export class HistorySync {
               ...initial(),
               state: 'running' as const,
               lastCompletedAt: previous.lastCompletedAt,
+              listsAt: previous.listsAt,
+              forced: force,
               startedAt: Date.now(),
             };
+      this.keysByBvid = undefined;
       await this.save(job);
       return job;
     });
@@ -140,18 +164,28 @@ export class HistorySync {
         }
         if (job.phase === 'history') {
           const page = await this.client.historyPage(job.cursor);
-          const known = new Set((await this.repo.list()).map((record) => `${record.bvid}:${record.cid}`));
-          const reachedKnown =
-            job.lastCompletedAt > 0 &&
-            page.items.length > 0 &&
-            page.items.every(
-              (item) => known.has(`${item.bvid}:${item.cid}`) && (item.watchedAt ?? 0) < job.lastCompletedAt,
-            );
-          await this.merge(page.items);
-          job.count += page.items.length;
+          // 用时间水位判断「接上了没有」，不看视频是否已存在：重看旧视频时整页都是已知视频，
+          // 但后面仍可能有没记过的观看；导入的旧备份也不能让同步提前停下。
+          const times = (
+            page.entries?.map((entry) => entry.view_at) ?? page.items.map((item) => Math.floor((item.watchedAt ?? 0) / 1000))
+          ).filter((time) => time > 0);
+          const watermark = await this.watermark(job.mid);
+          const reachedKnown = watermark > 0 && times.length > 0 && Math.min(...times) < watermark;
+          if (this.db && page.entries?.length) {
+            const merged = await this.db.merge(page.entries);
+            if (merged.newEvents) await this.repo.touch();
+          }
+          await this.merge(page.items, job);
+          job.count += page.entries?.length ?? page.items.length;
+          job.newestViewAt = Math.max(job.newestViewAt ?? 0, ...times);
           if (!reachedKnown && page.more && page.cursor) job.cursor = page.cursor;
           else {
-            job.phase = 'likes';
+            // 整段历史接上之后才推进水位；中途失败时下一轮仍会从旧水位补齐，不留空洞。
+            if (job.newestViewAt) {
+              await this.store.set({ [WATERMARK_KEY]: { mid: job.mid, viewAt: Math.max(watermark, job.newestViewAt) } });
+            }
+            const listsDue = job.forced || Date.now() - (job.listsAt ?? 0) >= LISTS_INTERVAL_MS;
+            job.phase = listsDue ? 'likes' : 'relations';
             job.page = 1;
           }
         } else if (job.phase === 'likes' || job.phase === 'favorites') {
@@ -164,7 +198,7 @@ export class HistorySync {
               const folder = job.folders[job.folder];
               page = folder ? await this.client.favoritePage(folder, job.page) : { items: [], more: false };
             }
-            await this.merge(page.items);
+            await this.merge(page.items, job);
             if (page.more) job.page += 1;
             else this.nextSource(job);
           } catch (error) {
@@ -178,7 +212,15 @@ export class HistorySync {
           }
         } else if (job.phase === 'relations') {
           job.relationKeys ??= (await this.repo.list())
-            .filter((record) => !record.relation || record.relation.fetchedAt < job.startedAt - RELATION_STALE_MS)
+            .filter((record) => {
+              // YouTube 的互动来自页面自身，拿它的 ID 去问 B站 只会白白失败一次。
+              if (record.site === 'youtube') return false;
+              const checked = Math.max(record.relation?.fetchedAt ?? 0, record.relationTriedAt ?? 0);
+              if (checked >= job.startedAt - RELATION_STALE_MS) return false;
+              return !checked || activityAt(record) >= job.startedAt - RELATION_ACTIVE_MS;
+            })
+            .sort((a, b) => activityAt(b) - activityAt(a))
+            .slice(0, RELATION_BATCH)
             .map((record) => record.key);
           // 一批最多 5 条，外部 runner 在批次间限速；不再截断到最初20条。
           for (const key of job.relationKeys.slice(job.relationIndex, job.relationIndex + 5)) {
@@ -197,10 +239,15 @@ export class HistorySync {
                     coin: result.coin,
                     favorite: result.favorite,
                   };
+                  latest.relationTriedAt = result.fetchedAt;
                   latest.relation = { source: 'api', fetchedAt: result.fetchedAt, warnings: result.warnings };
                   await this.repo.upsert(latest);
                 });
               } catch {
+                await this.lock(key, async () => {
+                  const latest = await this.repo.get(key);
+                  if (latest) await this.repo.upsert({ ...latest, relationTriedAt: Date.now() });
+                });
                 if (!job.warnings.includes('部分互动状态未更新')) job.warnings.push('部分互动状态未更新');
               }
             }
@@ -225,14 +272,17 @@ export class HistorySync {
   private nextSource(job: Job): void {
     job.page = 1;
     if (job.phase === 'likes') job.phase = 'favorites';
-    else if (++job.folder >= (job.folders?.length ?? 0)) job.phase = 'relations';
+    else if (++job.folder >= (job.folders?.length ?? 0)) {
+      job.phase = 'relations';
+      job.listsAt = Date.now();
+    }
   }
 
   /**
    * YouTube 观看历史并入本地归档：与 B站 同样的「只做加法」语义。历史同步**不触发收录**，
    * 记录的 library 边界与 B站 历史导入一致（有字幕/笔记才算知识）。
    */
-  private async mergeYouTube(items: YouTubeHistoryVideo[]): Promise<void> {
+  async mergeYouTube(items: YouTubeHistoryVideo[]): Promise<void> {
     for (const item of items) {
       if (!/^[A-Za-z0-9_-]{11}$/.test(item.videoId)) continue;
       const key = `yt:${item.videoId}`;
@@ -255,15 +305,29 @@ export class HistorySync {
     }
   }
 
-  private async merge(items: BiliListVideo[]): Promise<void> {
-    const records = await this.repo.list();
+  private async watermark(mid: number): Promise<number> {
+    const saved = (await this.store.get([WATERMARK_KEY]))[WATERMARK_KEY] as { mid?: number; viewAt?: number } | undefined;
+    // 换了账号就当作从没同步过，否则新账号较早的历史会被旧账号的水位挡住。
+    return saved?.mid === mid ? Number(saved.viewAt) || 0 : 0;
+  }
+
+  private async merge(items: BiliListVideo[], job: Job): Promise<void> {
+    this.keysByBvid ??= new Map((await this.repo.list()).map((record) => [record.bvid, record.key]));
+    const keys = this.keysByBvid;
     for (const item of items) {
       if (!item.bvid.startsWith('BV')) continue;
       // 当前库读取与逐条合并，避免同视频在历史/点赞/收藏出现时丢失其余来源。
-      const known = records.find((record) => record.bvid === item.bvid && (!item.cid || record.cid === item.cid));
+      const known = item.cid ? undefined : keys.get(item.bvid);
       let entry = item;
       if (!known && !item.cid) {
-        const info = await this.client.view(item.bvid);
+        let info;
+        try {
+          info = await this.client.view(item.bvid);
+        } catch (error) {
+          if (!(error instanceof ApiError) || !GONE_CODES.has(Number(error.code))) throw error;
+          if (!job.warnings.includes('部分已失效的视频未收入')) job.warnings.push('部分已失效的视频未收入');
+          continue;
+        }
         entry = {
           ...item,
           cid: info.cid,
@@ -272,14 +336,14 @@ export class HistorySync {
           duration: item.duration || info.duration,
         };
       }
-      const key = known?.key ?? `${entry.bvid}:${entry.cid}`;
+      const key = known ?? `${entry.bvid}:${entry.cid}`;
       await this.lock(key, async () => {
         const latest = await this.repo.get(key);
         if (!latest && (await this.repo.wasRemoved(key))) return;
         const record = latest ?? newRecord({ ...entry, url: `https://www.bilibili.com/video/${entry.bvid}/` });
         record.library ??= { saved: latest ? inLibrary(latest) : false };
         const saved = await this.repo.upsert(applyArchiveItem(record, entry));
-        if (!latest) records.push(saved);
+        if (!keys.has(saved.bvid)) keys.set(saved.bvid, saved.key);
       });
     }
   }
