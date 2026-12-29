@@ -1,293 +1,466 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
-  AI_PROVIDERS,
+  MODEL_LIST_TIMEOUT_MS,
+  PROVIDER_NAMES,
   fetchModels,
+  maskKey,
   parseBaseUrl,
   parseConnection,
+  presetBaseUrl,
   providerFor,
-  trimBase,
   type AiConnection,
   type AiModel,
-  type AiProvider,
+  type AiProviderId,
+  type PresetProvider,
 } from '../lib/ai-connection';
-import { providerLabel } from '../lib/ai';
 import { ProviderMark } from '../lib/icons';
 import { sendToBackground } from '../lib/messages';
+import { COMMON_VENDORS, groupByVendor, shortModelName, vendorOf, type Vendor } from '../lib/model-vendors';
+import { DEFAULT_SETTINGS } from '../lib/types';
+import { followPageHeight } from './page-height';
 import { ensureOrigin } from './permissions';
 
-/** 超过这么多个模型才值得给一个搜索框。 */
-const SEARCH_ABOVE = 20;
+/** 有的服务商列出几百个模型，一屏气泡就够了，再多请用搜索。 */
+const MODEL_LIMIT = 60;
+
+/** 已保存的地址；从没配置过时默认值里的 OpenAI 地址不算用户的选择。 */
+function savedBase(ai: AiConnection): string {
+  if (!ai.apiKey && ai.baseUrl === DEFAULT_SETTINGS.ai.baseUrl) return '';
+  try {
+    return parseBaseUrl(ai.baseUrl);
+  } catch {
+    return ai.baseUrl;
+  }
+}
+
+/** 公司标志放在浅色圆底上；没有收录标志的用首字母，颜色由名字固定算出。 */
+function Monogram({ vendor }: { vendor: Vendor }) {
+  if (COMMON_VENDORS.includes(vendor.key))
+    return (
+      <span class="monogram logo" aria-hidden="true">
+        <img src={`providers/vendor-${vendor.key}.svg`} alt="" />
+      </span>
+    );
+  let hue = 0;
+  for (const char of vendor.key) hue = (hue * 31 + char.charCodeAt(0)) % 360;
+  return (
+    <span class="monogram" style={{ '--hue': String(hue) }} aria-hidden="true">
+      {vendor.name.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+function Bubble(props: {
+  group: string;
+  checked: boolean;
+  choose: () => void;
+  title?: string;
+  children: ComponentChildren;
+}) {
+  return (
+    <label class="bubble" title={props.title}>
+      <input type="radio" name={props.group} checked={props.checked} onChange={props.choose} />
+      {props.children}
+    </label>
+  );
+}
+
+/** 现在保存着哪一个连接；Key 只显示掩码，用来分辨是哪一把。 */
+export function AiConnectionStatus({ ai }: { ai: AiConnection }) {
+  const base = savedBase(ai);
+  const configured = Boolean(ai.apiKey && base && ai.model);
+  const vendor = vendorOf({ id: ai.model, name: ai.model });
+  return (
+    <div class="ai-model">
+      <p class="saved-connection" data-configured={String(configured)} role="status">
+        当前使用 直连模型 API · {configured ? ai.model : '待配置'}
+      </p>
+      {configured && (
+        <div class="connection-card">
+          <Monogram vendor={vendor} />
+          <div class="connection-title">
+            <strong>{ai.model}</strong>
+            <span>
+              {vendor.name} 模型 · 经 {PROVIDER_NAMES[providerFor(base) ?? 'custom']}
+            </span>
+          </div>
+          <dl>
+            <div>
+              <dt>API Key</dt>
+              <dd>{maskKey(ai.apiKey)}</dd>
+            </div>
+            <div>
+              <dt>地址</dt>
+              <dd>{base}</dd>
+            </div>
+          </dl>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
- * 模型连接。与其他设置不同，这里不边改边存：地址、密钥、模型要配套才有用，
- * 所以改动先留在表单里，真实请求通过后才一起替换正在使用的配置。
+ * 模型连接，界面与操作照 Subtext 的设置页：选服务商 → 选模型提供商 → 选模型 → 填 Key → 保存并测试。
+ * 与其他设置不同，这里不边改边存：真实请求通过后，地址、Key、模型才一起替换正在使用的配置。
  */
 export function AiConnectionForm({
   ai,
   save,
-  notify,
 }: {
   ai: AiConnection;
-  save: (connection: AiConnection) => void;
-  notify: (text: string, error?: boolean) => void;
+  /** 写入设置，返回是否真的存下了。 */
+  save: (connection: AiConnection) => Promise<boolean>;
 }) {
-  const configured = Boolean(ai.apiKey && ai.baseUrl && ai.model);
-  const [editing, setEditing] = useState(!configured);
-  const [provider, setProvider] = useState<AiProvider>(() => providerFor(ai.baseUrl));
-  const [baseUrl, setBaseUrl] = useState(ai.baseUrl);
-  /** 新输入的密钥；已保存的不回显，留空表示沿用。 */
+  const saved = savedBase(ai);
+  const [provider, setProvider] = useState<AiProviderId | undefined>(() => providerFor(saved));
+  const [baseUrl, setBaseUrl] = useState(saved);
+  const [customModel, setCustomModel] = useState(saved ? ai.model : '');
   const [key, setKey] = useState('');
-  const [model, setModel] = useState(configured ? ai.model : '');
-  const [models, setModels] = useState<AiModel[]>([]);
+  const [catalog, setCatalog] = useState<AiModel[]>([]);
+  const [chosen, setChosen] = useState('');
+  const [openVendor, setOpenVendor] = useState('');
+  const [allVendors, setAllVendors] = useState(false);
   const [query, setQuery] = useState('');
-  const [manual, setManual] = useState(false);
-  const [listStatus, setListStatus] = useState<{ text: string; failed?: boolean }>({ text: '' });
-  const [status, setStatus] = useState<{ text: string; tone: '' | 'error' }>({ text: '', tone: '' });
+  const [listStatus, setListStatus] = useState({ text: '', failed: false });
+  const [status, setStatus] = useState<{ text: string; tone: 'ok' | 'error' | 'info' }>({ text: '', tone: 'info' });
   const [busy, setBusy] = useState(false);
-  /** 切换服务商后，上一家迟到的列表不能盖到这一家上。 */
-  const request = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
 
-  const custom = provider.id === 'custom';
-  const currentBase = custom ? baseUrl : provider.id === providerFor(ai.baseUrl).id ? ai.baseUrl : provider.baseUrl;
-  // 密钥只跟着原来的地址走，换了地址必须重新填，不能把它发给另一家。
-  const keepsKey = Boolean(ai.apiKey) && trimBase(currentBase) === trimBase(ai.baseUrl);
-  const effectiveKey = key.trim() || (keepsKey ? ai.apiKey : '');
-
-  async function loadModels(target: AiProvider, base: string, apiKey: string, ask = false) {
-    const id = ++request.current;
-    setListStatus({ text: '正在加载模型列表…' });
-    try {
-      // 自定义地址不一定允许跨域读取，先拿到这个域名的权限；要弹窗，所以只在点击时做。
-      if (ask) await ensureOrigin(parseBaseUrl(base), '服务地址');
-      const found = await fetchModels(base, apiKey);
-      if (id !== request.current) return;
-      setModels(found);
-      setManual(false);
-      setListStatus({ text: `共 ${found.length} 个文本模型` });
-    } catch (error) {
-      if (id !== request.current) return;
-      setModels([]);
-      // 列表只是帮忙选，读不到也能手动填。
-      setListStatus({ text: `${error instanceof Error ? error.message : '模型列表没有加载'}，可以直接填写模型 ID`, failed: true });
-    }
+  function showCatalog(models: AiModel[], selected: string) {
+    const model = models.find((item) => item.id === selected);
+    const vendors = groupByVendor(models);
+    setCatalog(models);
+    setChosen(model ? model.id : '');
+    // 打开所选模型的那一家；只有一家时不用再点。
+    setOpenVendor(model ? vendorOf(model).key : vendors.length === 1 ? vendors[0].key : '');
   }
 
-  // 打开表单时自动加载：公开列表直接读，需要密钥的只在已经有密钥时读。
-  useEffect(() => {
-    if (editing && !custom && (provider.publicModels || effectiveKey)) void loadModels(provider, currentBase, effectiveKey);
-    return () => {
-      request.current += 1;
-    };
-  }, [editing, provider.id]);
+  async function refreshCatalog(target: PresetProvider, selected: string) {
+    request.current?.abort();
+    const current = new AbortController();
+    request.current = current;
+    const timer = setTimeout(() => current.abort(), MODEL_LIST_TIMEOUT_MS);
+    setListStatus({ text: '正在加载服务商模型列表…', failed: false });
+    let models: AiModel[] = [];
+    try {
+      models = await fetchModels(target, current.signal);
+      // 已经切到别的服务商，迟到的列表不能盖上去。
+      if (request.current !== current) return;
+      setListStatus({ text: `已加载 ${models.length} 个文本模型。`, failed: false });
+    } catch (error) {
+      if (request.current !== current) return;
+      setListStatus({
+        text: current.signal.aborted
+          ? '模型列表加载超时，请重试。'
+          : error instanceof Error && !(error instanceof TypeError)
+            ? error.message
+            : '无法连接服务商的模型列表。',
+        failed: true,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    // 服务商下架了正在用的模型，或列表没加载出来时，仍要能看到并沿用已保存的那个。
+    if (ai.model && saved === presetBaseUrl(target) && !models.some((model) => model.id === ai.model))
+      models = [...models, { id: ai.model, name: `${ai.model}（已保存）` }];
+    showCatalog(models, selected);
+  }
 
-  function choose(next: AiProvider) {
+  function selectProvider(next: AiProviderId | undefined, selected: string) {
+    request.current?.abort();
+    request.current = null;
     setProvider(next);
     setKey('');
-    setModels([]);
     setQuery('');
-    setManual(false);
-    setListStatus({ text: '' });
-    setStatus({ text: '', tone: '' });
-    const same = configured && next.id === providerFor(ai.baseUrl).id;
-    setModel(same ? ai.model : '');
-    setBaseUrl(next.id === 'custom' && same ? ai.baseUrl : '');
+    setAllVendors(false);
+    setListStatus({ text: '', failed: false });
+    showCatalog([], '');
+    if (next && next !== 'custom') void refreshCatalog(next, selected);
   }
 
-  function edit() {
-    choose(providerFor(ai.baseUrl));
-    setEditing(true);
-  }
+  useEffect(() => {
+    selectProvider(providerFor(saved), ai.model);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, []);
+  useEffect(() => (frame.current ? followPageHeight(frame.current) : undefined), []);
 
-  async function test(connection: AiConnection): Promise<boolean> {
+  const currentBase = provider === undefined ? '' : provider === 'custom' ? baseUrl : presetBaseUrl(provider);
+  // Key 只跟着原来的地址走：换了地址必须重新填，不能把它发给另一家。
+  const keepsKey = (() => {
+    try {
+      return Boolean(ai.apiKey) && parseBaseUrl(currentBase) === saved;
+    } catch {
+      return false;
+    }
+  })();
+
+  async function submit() {
+    let connection: AiConnection;
+    try {
+      connection = parseConnection({
+        baseUrl: currentBase,
+        model: provider === 'custom' ? customModel : chosen,
+        apiKey: key.trim() || (keepsKey ? ai.apiKey : ''),
+      });
+    } catch (error) {
+      setStatus({ text: error instanceof Error ? error.message : String(error), tone: 'error' });
+      return;
+    }
     setBusy(true);
     try {
-      await ensureOrigin(connection.baseUrl, '服务地址');
-      setStatus({ text: `正在测试 ${connection.model}…`, tone: '' });
+      try {
+        // 权限弹窗必须由这次点击直接触发，所以放在其他等待之前。
+        await ensureOrigin(connection.baseUrl, 'API 地址');
+      } catch {
+        setStatus({ text: '请授予此 API 地址的访问权限，再保存并测试。', tone: 'error' });
+        return;
+      }
+      setStatus({ text: `正在测试 ${connection.model}…`, tone: 'info' });
       const result = await sendToBackground({ type: 'test-ai', connection });
-      if (!result.ok) throw new Error(result.error ?? '连接失败');
-      setStatus({ text: '', tone: '' });
-      return true;
-    } catch (error) {
-      setStatus({ text: error instanceof Error ? error.message : '连接失败', tone: 'error' });
-      return false;
+      if (!result.ok) {
+        setStatus({ text: result.error ?? '模型测试失败，请检查网络或 API 接口。', tone: 'error' });
+        return;
+      }
+      if (!(await save(connection))) {
+        setStatus({ text: '无法保存 API 配置，请重试。', tone: 'error' });
+        return;
+      }
+      setKey('');
+      setStatus({ text: `连接测试通过，已保存 ${connection.model}。`, tone: 'ok' });
     } finally {
       setBusy(false);
     }
   }
 
-  async function submit() {
-    let connection: AiConnection;
-    try {
-      connection = parseConnection({ baseUrl: currentBase, apiKey: effectiveKey, model });
-    } catch (error) {
-      setStatus({ text: error instanceof Error ? error.message : '配置不完整', tone: 'error' });
-      return;
-    }
-    if (!(await test(connection))) return;
-    save(connection);
+  async function clear() {
+    setBusy(true);
+    const ok = await save({ baseUrl: ai.baseUrl, model: ai.model, apiKey: '' });
     setKey('');
-    setEditing(false);
-    notify('连接测试通过，已启用新配置');
+    setStatus(ok ? { text: 'API Key 已清除。', tone: 'ok' } : { text: '无法清除 API Key，请重试。', tone: 'error' });
+    setBusy(false);
   }
 
-  const feedback = status.text && (
-    <p class={status.tone === 'error' ? 'inline-error' : 'quiet'} role="status">
-      {status.text}
-    </p>
+  const groups = groupByVendor(catalog);
+  const long = groups.length > 10;
+  const vendors = groups.filter(
+    (group) => !long || allVendors || group.key === openVendor || COMMON_VENDORS.includes(group.key),
   );
-
-  if (!editing)
-    return (
-      <div class="ai-connection">
-        <div class="ai-current">
-          <ProviderMark provider={ai.baseUrl} size={20} />
-          <div>
-            <strong>{providerLabel(ai.baseUrl)}</strong>
-            <span>{ai.model}</span>
-          </div>
-          <button disabled={busy} onClick={() => void test(ai).then((ok) => ok && notify('连接正常'))}>
-            {busy ? '测试中…' : '测试连接'}
-          </button>
-          <button disabled={busy} onClick={edit}>
-            更换
-          </button>
-        </div>
-        {feedback}
-      </div>
-    );
-
+  const vendor = groups.find((group) => group.key === openVendor);
   const needle = query.trim().toLowerCase();
-  const options = models.filter((item) => item.id === model || `${item.name} ${item.id}`.toLowerCase().includes(needle));
-  // 服务商下架了正在用的模型时仍要列出来，否则打开表单就等于悄悄清空了选择。
-  if (model && !models.some((item) => item.id === model)) options.unshift({ id: model, name: `${model}（列表里没有）` });
-  const picking = models.length > 0 && !manual;
+  const matches = needle
+    ? catalog.filter((model) => `${model.name} ${model.id}`.toLowerCase().includes(needle))
+    : (vendor?.models ?? []);
+  const shown = matches.slice(0, MODEL_LIMIT);
+  const chosenMatch = matches.find((model) => model.id === chosen);
+  if (chosenMatch && !shown.includes(chosenMatch)) shown.push(chosenMatch);
+
+  const providers: Array<[AiProviderId, ComponentChildren]> = [
+    ['opencode-go', <img class="provider-mark" src="providers/provider-opencode.png" width="22" height="22" alt="" />],
+    [
+      'openrouter',
+      <span class="provider-mark">
+        <ProviderMark provider="openrouter" size={20} />
+      </span>,
+    ],
+    [
+      'custom',
+      <span class="provider-mark custom-provider-mark" aria-hidden="true">
+        {'</>'}
+      </span>,
+    ],
+  ];
+
   return (
-    <form
-      class="ai-connection"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-    >
-      <fieldset disabled={busy}>
-        <fieldset class="provider-choices">
-          <legend>服务商</legend>
-          {AI_PROVIDERS.map((item) => (
-            <label key={item.id} class="provider-choice">
-              <input type="radio" name="ai-provider" checked={provider.id === item.id} onChange={() => choose(item)} />
-              <ProviderMark provider={item.baseUrl} size={20} />
-              <span>{item.name}</span>
-            </label>
-          ))}
-        </fieldset>
-        {provider.note && <p class="quiet">{provider.note}</p>}
-        {custom && (
-          <label class="setting-field">
-            <span>服务地址</span>
-            <input
-              type="url"
-              value={baseUrl}
-              placeholder="https://api.example.com/v1"
-              autoComplete="off"
-              spellcheck={false}
-              onInput={(event) => {
-                setBaseUrl(event.currentTarget.value);
-                setModels([]);
-                setListStatus({ text: '' });
-              }}
-            />
-            <small>兼容 OpenAI 接口的地址，通常以 /v1 结尾。本机服务可用 http://localhost。</small>
-          </label>
-        )}
-        <label class="setting-field">
-          <span>API 密钥</span>
-          <input
-            type="password"
-            value={key}
-            placeholder={keepsKey ? '已保存，留空则继续使用' : custom ? '本机服务可以留空' : `填写 ${provider.name} 的密钥`}
-            autoComplete="off"
-            spellcheck={false}
-            onInput={(event) => setKey(event.currentTarget.value)}
-            onChange={(event) => {
-              const typed = event.currentTarget.value.trim();
-              if (typed && !custom && !provider.publicModels) void loadModels(provider, currentBase, typed);
-            }}
-          />
-        </label>
-        <div class="setting-field">
-          <label for="ai-model">模型</label>
-          {picking && models.length > SEARCH_ABOVE && (
-            <input
-              type="search"
-              aria-label="搜索模型"
-              placeholder="搜索模型"
-              value={query}
-              onInput={(event) => setQuery(event.currentTarget.value)}
-              onKeyDown={(event) => event.key === 'Enter' && event.preventDefault()}
-            />
-          )}
-          {picking ? (
-            <select id="ai-model" value={model} onChange={(event) => setModel(event.currentTarget.value)}>
-              <option value="">{options.length ? '选择模型' : '没有匹配的模型'}</option>
-              {options.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              id="ai-model"
-              type="text"
-              value={model}
-              placeholder="模型 ID"
-              autoComplete="off"
-              spellcheck={false}
-              onInput={(event) => setModel(event.currentTarget.value)}
-            />
-          )}
-          <div class="ai-list-status">
-            <small role="status">
-              {listStatus.text || (custom ? '可以直接填写，也可以从服务读取。' : provider.publicModels || effectiveKey ? '' : '填好密钥后自动加载模型列表。')}
-            </small>
-            {!picking && models.length === 0 && (custom ? Boolean(baseUrl.trim()) : listStatus.failed) && (
-              <button type="button" class="text-button" onClick={() => void loadModels(provider, currentBase, effectiveKey, true)}>
-                {listStatus.failed ? '重试' : '读取模型列表'}
-              </button>
-            )}
-            {models.length > 0 && (
-              <button type="button" class="text-button" onClick={() => setManual(!manual)}>
-                {manual ? '从列表选择' : '手动填写'}
-              </button>
-            )}
+    <section class="settings-section ai-model model-section" aria-labelledby="ai-connection-heading">
+      <div class="height-frame" ref={frame}>
+        <div>
+          <div class="model-columns">
+            <div class="section-intro">
+              <h2 id="ai-connection-heading">模型连接</h2>
+              <p>选择服务商和模型，再填写对应的 API Key。</p>
+            </div>
+            <fieldset class="section-content" aria-labelledby="ai-connection-heading" disabled={busy}>
+              <fieldset>
+                <legend>服务商</legend>
+                <div class="provider-choices">
+                  {providers.map(([id, mark]) => (
+                    <label key={id} class="provider-choice">
+                      {mark}
+                      <span>{PROVIDER_NAMES[id]}</span>
+                      <input
+                        type="radio"
+                        name="ai-provider"
+                        checked={provider === id}
+                        onChange={() => {
+                          setStatus({ text: '', tone: 'info' });
+                          selectProvider(id, id !== 'custom' && presetBaseUrl(id) === saved ? ai.model : '');
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              {provider === 'opencode-go' && (
+                <p class="field-note">
+                  Go 面向编程助手。
+                  <a href="https://opencode.ai/docs/console/go/#where-can-i-use-it" target="_blank" rel="noreferrer">
+                    查看使用范围
+                  </a>
+                </p>
+              )}
+              {provider && provider !== 'custom' && (
+                <div class="field model-fields">
+                  {catalog.length > 12 && (
+                    <input
+                      type="search"
+                      autoComplete="off"
+                      placeholder="搜索模型名或 ID"
+                      aria-label="搜索模型"
+                      value={query}
+                      onInput={(event) => setQuery(event.currentTarget.value)}
+                    />
+                  )}
+                  {!needle && groups.length > 0 && (
+                    <fieldset>
+                      <legend>模型提供商</legend>
+                      <div class="bubbles vendor-bubbles">
+                        {vendors.map((group) => (
+                          <Bubble
+                            key={group.key}
+                            group="ai-vendor"
+                            checked={group.key === openVendor}
+                            choose={() => setOpenVendor(group.key)}
+                          >
+                            <Monogram vendor={group} />
+                            <span>{group.name}</span>
+                          </Bubble>
+                        ))}
+                      </div>
+                      {long && (allVendors || groups.length > vendors.length) && (
+                        <button
+                          type="button"
+                          class="plain-button"
+                          aria-expanded={allVendors}
+                          onClick={() => setAllVendors(!allVendors)}
+                        >
+                          {allVendors ? '收起' : `更多 ${groups.length - vendors.length} 家`}
+                        </button>
+                      )}
+                    </fieldset>
+                  )}
+                  {(needle || vendor) && (
+                    <fieldset>
+                      <legend>{needle ? '搜索结果' : `${vendor?.name} 模型`}</legend>
+                      <div class="bubbles model-bubbles">
+                        {shown.map((model) => (
+                          <Bubble
+                            key={model.id}
+                            group="ai-model"
+                            title={model.id}
+                            checked={model.id === chosen}
+                            choose={() => {
+                              setChosen(model.id);
+                              setOpenVendor(vendorOf(model).key);
+                            }}
+                          >
+                            <span>{needle ? model.name : shortModelName(model)}</span>
+                          </Bubble>
+                        ))}
+                      </div>
+                      {(matches.length === 0 || matches.length > shown.length) && (
+                        <p class="field-note">
+                          {matches.length === 0
+                            ? '没有匹配的模型'
+                            : `还有 ${matches.length - shown.length} 个，请搜索缩小范围。`}
+                        </p>
+                      )}
+                    </fieldset>
+                  )}
+                  <div class="catalog-status">
+                    <p class="field-note" role="status">
+                      {listStatus.text}
+                    </p>
+                    {listStatus.failed && (
+                      <button type="button" class="plain-button" onClick={() => void refreshCatalog(provider, chosen)}>
+                        重试加载
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              {provider === 'custom' && (
+                <>
+                  <div class="field">
+                    <label for="ai-base-url">API 基础地址</label>
+                    <input
+                      id="ai-base-url"
+                      type="url"
+                      autoComplete="off"
+                      placeholder="https://api.example.com/v1"
+                      aria-describedby="ai-base-note"
+                      value={baseUrl}
+                      onInput={(event) => setBaseUrl(event.currentTarget.value)}
+                      onChange={() => setKey('')}
+                    />
+                    <p id="ai-base-note" class="field-note">
+                      填写服务商提供的 HTTPS 基础地址。回环地址可用 HTTP。
+                    </p>
+                  </div>
+                  <div class="field">
+                    <label for="ai-custom-model">模型 ID</label>
+                    <input
+                      id="ai-custom-model"
+                      type="text"
+                      autoComplete="off"
+                      spellcheck={false}
+                      placeholder="provider/model-id"
+                      value={customModel}
+                      onInput={(event) => setCustomModel(event.currentTarget.value)}
+                    />
+                  </div>
+                </>
+              )}
+              {(provider === 'custom' || chosen) && (
+                <div class="section-content">
+                  <div class="field">
+                    <label for="ai-key">API Key</label>
+                    <input
+                      id="ai-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={keepsKey ? `已保存 ${maskKey(ai.apiKey)}，留空则沿用` : '输入所选服务商的 API Key'}
+                      value={key}
+                      onInput={(event) => setKey(event.currentTarget.value)}
+                    />
+                  </div>
+                  <div class="form-actions">
+                    <button type="button" class="primary" aria-describedby="ai-test-note" onClick={() => void submit()}>
+                      保存并测试
+                    </button>
+                    {keepsKey && (
+                      <button type="button" class="plain-button" onClick={() => void clear()}>
+                        清除 API Key
+                      </button>
+                    )}
+                  </div>
+                  <p id="ai-test-note" class="field-note">
+                    连接测试会向所选模型发送一次请求，可能计费。测试通过后才会保存。
+                  </p>
+                </div>
+              )}
+            </fieldset>
           </div>
+          <p class="settings-feedback" data-tone={status.tone} role="status">
+            {status.text}
+          </p>
         </div>
-        {feedback}
-        <div class="settings-actions">
-          <button type="submit" class="primary">
-            {busy ? '测试中…' : '测试并保存'}
-          </button>
-          {configured && (
-            <button type="button" onClick={() => setEditing(false)}>
-              取消
-            </button>
-          )}
-          {configured && (
-            <button
-              type="button"
-              class="text-button"
-              onClick={() => {
-                save({ ...ai, apiKey: '' });
-                setKey('');
-                notify('已清除密钥，摘要暂停生成');
-              }}
-            >
-              清除已保存的密钥
-            </button>
-          )}
-        </div>
-        <p class="quiet">测试会向所选模型发送一次很短的请求，可能产生少量费用。通过后才会保存。</p>
-      </fieldset>
-    </form>
+      </div>
+    </section>
   );
 }

@@ -1,7 +1,7 @@
 import { BiliVaultError } from './errors';
-import { REQUEST_TIMEOUT_MS, browserFetch, type FetchLike } from './http';
+import { browserFetch, type FetchLike } from './http';
 
-/** 模型连接的三要素；三项一起测试、一起保存，不会出现新地址配旧密钥。 */
+/** 模型连接的三要素；三项一起测试、一起保存，不会出现新地址配旧 Key。 */
 export interface AiConnection {
   baseUrl: string;
   apiKey: string;
@@ -11,112 +11,122 @@ export interface AiModel {
   id: string;
   name: string;
 }
-export type AiProviderId = 'openai' | 'deepseek' | 'openrouter' | 'opencode-go' | 'custom';
-export interface AiProvider {
-  id: AiProviderId;
-  name: string;
-  baseUrl: string;
-  /** 同一服务的其他写法，用来认出以前手填的地址。 */
-  aliases?: string[];
-  /** 模型列表地址；不填就是 baseUrl + /models。 */
-  modelsUrl?: string;
-  /** 模型列表不需要密钥，选中服务商就能直接加载。 */
-  publicModels?: boolean;
-  note?: string;
-}
 
-export const AI_PROVIDERS: AiProvider[] = [
-  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
-  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', aliases: ['https://api.deepseek.com'] },
-  { id: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', publicModels: true },
-  {
-    id: 'opencode-go',
-    name: 'OpenCode Go',
+// 服务商、模型筛选与校验规则移植自用户的另一个扩展 Subtext（provider-catalog / api-config），两边行为保持一致。
+const PRESETS = {
+  'opencode-go': {
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
-    aliases: ['https://opencode.ai/zen/go/v1'],
     modelsUrl: 'https://opencode.ai/inference/go/v1/models',
-    publicModels: true,
-    note: 'Go 面向编程助手，用于摘要前请确认它的使用范围。',
   },
-  { id: 'custom', name: '自定义', baseUrl: '' },
-];
+  openrouter: {
+    baseUrl: 'https://openrouter.ai/api/v1',
+    modelsUrl: 'https://openrouter.ai/api/v1/models',
+  },
+} as const;
 
-export const trimBase = (value: string): string => value.trim().replace(/\/+$/, '');
+export type PresetProvider = keyof typeof PRESETS;
+export type AiProviderId = PresetProvider | 'custom';
 
-export function providerFor(baseUrl: string): AiProvider {
+export const PROVIDER_NAMES: Record<AiProviderId, string> = {
+  'opencode-go': 'OpenCode Go',
+  openrouter: 'OpenRouter',
+  custom: '自定义 API',
+};
+export const MODEL_LIST_TIMEOUT_MS = 12_000;
+
+export const presetBaseUrl = (provider: PresetProvider): string => PRESETS[provider].baseUrl;
+
+const trimBase = (value: string): string => value.trim().replace(/\/+$/, '');
+
+export function providerFor(baseUrl: string): AiProviderId | undefined {
   const base = trimBase(baseUrl);
-  return AI_PROVIDERS.find((item) => item.baseUrl === base || item.aliases?.includes(base)) ?? AI_PROVIDERS[AI_PROVIDERS.length - 1];
+  if (!base) return undefined;
+  if (base === PRESETS['opencode-go'].baseUrl) return 'opencode-go';
+  if (base === PRESETS.openrouter.baseUrl) return 'openrouter';
+  return 'custom';
 }
 
-const isLocal = (url: URL): boolean => url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+export function isOpenCodeGo(baseUrl: string): boolean {
+  const base = trimBase(baseUrl);
+  return base === PRESETS['opencode-go'].baseUrl || base === 'https://opencode.ai/zen/go/v1';
+}
 
-/** 校验并规整服务地址。范围与 manifest 的可选主机权限一致，超出的地址 Chrome 根本不会让授权。 */
+/** 校验并规整 API 地址。范围与 manifest 的可选主机权限一致，超出的地址 Chrome 根本不会让授权。 */
 export function parseBaseUrl(value: string): string {
+  const raw = value.trim();
+  if (!raw) throw new BiliVaultError('模型 API 地址不能为空');
   let url: URL;
   try {
-    url = new URL(trimBase(value));
+    url = new URL(raw);
   } catch {
-    throw new BiliVaultError('服务地址不是合法网址');
+    throw new BiliVaultError('模型 API 地址不是合法 URL');
   }
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocal(url)))
-    throw new BiliVaultError('服务地址要以 https:// 开头；本机服务可以用 http://localhost 或 http://127.0.0.1');
-  if (url.username || url.password || url.search || url.hash) throw new BiliVaultError('服务地址不能带账号、参数或 #');
-  // 直接粘贴完整接口地址很常见，去掉多余的结尾。
-  return trimBase(url.href).replace(/\/chat\/completions$/, '');
+  if (url.protocol !== 'https:' && url.protocol !== 'http:')
+    throw new BiliVaultError('模型 API 地址只接受 https://，或本机的 http://');
+  if (url.protocol === 'http:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1')
+    throw new BiliVaultError('http:// 只允许 127.0.0.1 或 localhost 回环地址');
+  if (url.username || url.password) throw new BiliVaultError('模型 API 地址不能包含用户名或密码');
+  if (url.search || url.hash) throw new BiliVaultError('模型 API 地址不能包含查询参数或片段');
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
+}
+
+function modelProblem(model: string): string | null {
+  if (!model) return '模型 ID 不能为空；请填写服务商实际提供的 ID';
+  if (model.length > 200) return '模型 ID 不能超过 200 个字符';
+  return /\s/.test(model) ? '模型 ID 不能包含空白字符' : null;
 }
 
 /** 检查三项是否齐全；有问题时抛出可以直接给用户看的话。 */
 export function parseConnection(input: AiConnection): AiConnection {
   const baseUrl = parseBaseUrl(input.baseUrl);
-  // Ollama 等本机服务不校验密钥，但流水线以「有没有密钥」判断是否配置过，所以给一个占位值。
-  const apiKey = input.apiKey.trim() || (isLocal(new URL(baseUrl)) ? 'local' : '');
-  if (!apiKey) throw new BiliVaultError('请填写 API 密钥');
-  if (/\s/.test(apiKey)) throw new BiliVaultError('API 密钥里有空格或换行，请重新复制');
   const model = input.model.trim();
-  if (!model) throw new BiliVaultError('请选择模型');
-  if (/\s/.test(model)) throw new BiliVaultError('模型 ID 不能有空格');
+  const problem = modelProblem(model);
+  if (problem) throw new BiliVaultError(problem);
+  const apiKey = input.apiKey.trim();
+  if (!apiKey) throw new BiliVaultError('请填写所选服务商的 API Key。');
+  if (/\s/.test(apiKey)) throw new BiliVaultError('API Key 不能包含空白字符');
   return { baseUrl, apiKey, model };
 }
 
-/** 列表里混有画图、语音、向量模型；能确定不是文本对话的去掉，拿不准的保留。 */
-function isTextModel(item: any): boolean {
-  if (item.type && item.type !== 'chat' && item.type !== 'model') return false;
-  const output = item.architecture?.output_modalities;
-  if (Array.isArray(output)) return output.includes('text');
-  return !/embed|whisper|tts|dall-e|image|audio|realtime|transcribe|moderation|sora|davinci|babbage|rerank/i.test(String(item.id));
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+function supportsTextChat(provider: PresetProvider, item: Record<string, unknown>): boolean {
+  // OpenCode 的统一接口会替 chat 类模型转换协议，其他类型走不通。
+  if (provider === 'opencode-go') return item.type === 'chat';
+  const { input_modalities: input, output_modalities: output } = record(item.architecture);
+  return Array.isArray(input) && input.includes('text') && Array.isArray(output) && output.includes('text');
 }
 
-export function parseModels(payload: unknown): AiModel[] {
-  const data = (payload as any)?.data;
-  if (!Array.isArray(data)) throw new BiliVaultError('服务返回的模型列表格式不对');
+/** 读取服务商公开的模型列表：不需要 Key，也就不发送 Key。 */
+export async function fetchModels(
+  provider: PresetProvider,
+  signal: AbortSignal,
+  http: FetchLike = browserFetch,
+): Promise<AiModel[]> {
+  const response = await http(PRESETS[provider].modelsUrl, {
+    credentials: 'omit',
+    redirect: 'error',
+    cache: 'no-store',
+    signal,
+  });
+  if (!response.ok) throw new BiliVaultError(`模型列表加载失败（HTTP ${response.status}）。`);
+  const data = record(await response.json().catch(() => undefined)).data;
+  if (!Array.isArray(data)) throw new BiliVaultError('服务商返回的模型列表格式无效。');
   const models = new Map<string, AiModel>();
-  for (const item of data) {
-    const id = typeof item?.id === 'string' ? item.id.trim() : '';
-    if (!id || id.length > 200 || /\s/.test(id) || !isTextModel(item)) continue;
+  for (const entry of data) {
+    const item = record(entry);
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!supportsTextChat(provider, item) || modelProblem(id) || models.has(id)) continue;
     const name = typeof item.name === 'string' ? item.name.trim().slice(0, 160) : '';
     models.set(id, { id, name: name || id });
   }
-  if (!models.size) throw new BiliVaultError('服务没有返回可用的文本模型');
+  if (!models.size) throw new BiliVaultError('服务商当前没有返回可用的文本模型。');
   return [...models.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
 
-/** 读取服务商的模型列表。不会产生模型调用，也就不会计费。 */
-export async function fetchModels(baseUrl: string, apiKey: string, http: FetchLike = browserFetch): Promise<AiModel[]> {
-  const provider = providerFor(baseUrl);
-  const url = provider.modelsUrl ?? `${parseBaseUrl(baseUrl)}/models`;
-  let response: Response;
-  try {
-    response = await http(url, {
-      // 公开列表不带密钥：没必要就不发。
-      headers: !provider.publicModels && apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-  } catch {
-    throw new BiliVaultError('连不上服务，模型列表没有加载');
-  }
-  if (response.status === 401 || response.status === 403) throw new BiliVaultError('密钥无效或没有权限，模型列表没有加载');
-  if (!response.ok) throw new BiliVaultError(`模型列表没有加载（HTTP ${response.status}）`);
-  return parseModels(await response.json().catch(() => null));
+/** 够用来分辨是哪一把 Key，又不会把能用的 Key 放到屏幕上。 */
+export function maskKey(key: string): string {
+  if (key.length >= 16) return `${key.slice(0, 4)}••••${key.slice(-4)}`;
+  return key.length >= 10 ? `••••${key.slice(-4)}` : '••••';
 }

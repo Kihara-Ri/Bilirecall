@@ -81,21 +81,26 @@ export function Options() {
     const timer = setTimeout(() => setToast(null), toast.error ? 8000 : 3500);
     return () => clearTimeout(timer);
   }, [toast]);
-  function patch(value: DeepPartial<Settings>) {
-    if (!current.current) return;
+  /** 返回这次修改是否已写入；多数调用方只看页面上的保存状态，不用等它。 */
+  function patch(value: DeepPartial<Settings>): Promise<boolean> {
+    if (!current.current) return Promise.resolve(false);
     const next = deepMerge(current.current, value);
     current.current = next;
     setSettings(next);
     setSaveState('saving');
     const version = ++revision.current;
     // 按顺序保存当前快照，后续输入也能补救前一次失败；旧响应不会覆盖新输入。
-    pending.current = pending.current.then(async () => {
+    const saving = pending.current.then(async () => {
       const result = await sendToBackground<Settings>({ type: 'save-settings', patch: next });
-      if (version !== revision.current) return;
+      const ok = Boolean(result.ok && result.data);
+      if (version !== revision.current) return ok;
       setSaveState(result.ok && result.data ? 'saved' : 'error');
       if (!result.ok || !result.data) notify(result.error ?? '保存失败，修改仍保留在页面中', true);
       else setToast(null);
+      return ok;
     });
+    pending.current = saving.then(() => undefined);
+    return saving;
   }
   return (
     <div class="workspace">

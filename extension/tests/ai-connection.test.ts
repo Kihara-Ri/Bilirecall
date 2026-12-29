@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { fetchModels, parseBaseUrl, parseConnection, parseModels, providerFor } from '../src/lib/ai-connection';
+import { fetchModels, maskKey, parseBaseUrl, parseConnection, providerFor } from '../src/lib/ai-connection';
+import { COMMON_VENDORS, groupByVendor, shortModelName } from '../src/lib/model-vendors';
 import { pingAi, summarize } from '../src/lib/ai';
 import type { FetchLike } from '../src/lib/http';
 import { newRecord } from '../src/lib/store';
@@ -20,59 +22,81 @@ function recorder(...responses: Response[]) {
 }
 
 describe('connection form input', () => {
-  it('recognises providers from saved addresses, including older spellings', () => {
-    expect(providerFor('https://api.openai.com/v1/').id).toBe('openai');
-    expect(providerFor('https://api.deepseek.com').id).toBe('deepseek');
-    expect(providerFor('https://opencode.ai/zen/go/v1').id).toBe('opencode-go');
-    expect(providerFor('https://ai.example.com/v1').id).toBe('custom');
-    expect(providerFor('').id).toBe('custom');
+  it('recognises the two presets; everything else is custom', () => {
+    expect(providerFor('https://openrouter.ai/api/v1/')).toBe('openrouter');
+    expect(providerFor('https://opencode.ai/inference/go/openai/v1')).toBe('opencode-go');
+    // 升级前保存的 OpenAI、DeepSeek 等地址归到自定义，原样可用。
+    expect(providerFor('https://api.openai.com/v1')).toBe('custom');
+    expect(providerFor('')).toBeUndefined();
   });
 
   it('normalises an address and refuses ones Chrome could never grant', () => {
-    expect(parseBaseUrl(' https://a.com/v1/chat/completions/ ')).toBe('https://a.com/v1');
+    expect(parseBaseUrl(' https://a.com/v1/ ')).toBe('https://a.com/v1');
     expect(parseBaseUrl('http://127.0.0.1:11434/v1')).toBe('http://127.0.0.1:11434/v1');
     for (const bad of ['', 'a.com', 'http://a.com/v1', 'ftp://a.com', 'https://u:p@a.com/v1', 'https://a.com/v1?key=1'])
       expect(() => parseBaseUrl(bad), bad).toThrow();
   });
 
-  it('needs a key except for a local service', () => {
-    expect(() => parseConnection({ baseUrl: 'https://a.com/v1', apiKey: ' ', model: 'm' })).toThrow(/密钥/);
-    expect(() => parseConnection({ baseUrl: 'https://a.com/v1', apiKey: 'k', model: '' })).toThrow(/模型/);
-    expect(parseConnection({ baseUrl: 'http://localhost:11434/v1', apiKey: '', model: ' m ' })).toEqual({
-      baseUrl: 'http://localhost:11434/v1',
-      apiKey: 'local',
-      model: 'm',
-    });
+  it('needs all three values', () => {
+    const base = 'https://a.com/v1';
+    expect(() => parseConnection({ baseUrl: base, apiKey: ' ', model: 'm' })).toThrow(/API Key/);
+    expect(() => parseConnection({ baseUrl: base, apiKey: 'a b', model: 'm' })).toThrow(/空白/);
+    expect(() => parseConnection({ baseUrl: base, apiKey: 'k', model: '' })).toThrow(/模型 ID/);
+    expect(parseConnection({ baseUrl: `${base}/`, apiKey: ' k ', model: ' m ' })).toEqual({ baseUrl: base, apiKey: 'k', model: 'm' });
+  });
+
+  it('masks a key without revealing a usable one', () => {
+    expect(maskKey('sk-demo-0123456789abcd')).toBe('sk-d••••abcd');
+    expect(maskKey('0123456789')).toBe('••••6789');
+    expect(maskKey('short')).toBe('••••');
   });
 });
 
 describe('model lists', () => {
-  it('keeps text models only, sorted by name', () => {
-    const models = parseModels({
+  const text = { input_modalities: ['text'], output_modalities: ['text'] };
+  const load = (provider: 'openrouter' | 'opencode-go', response: Response) => {
+    const { http, calls } = recorder(response);
+    return { calls, models: fetchModels(provider, new AbortController().signal, http) };
+  };
+
+  it('keeps text models, sorted by name, without sending a key', async () => {
+    const { calls, models } = load('openrouter', reply(200, {
       data: [
-        { id: 'z-chat', name: 'Zed' },
-        { id: 'gpt-x' },
-        { id: 'text-embedding-3' },
-        { id: 'go-responses', type: 'responses' },
-        { id: 'draw', architecture: { output_modalities: ['image'] } },
-        { id: 'see-image-chat', name: 'Alpha', architecture: { output_modalities: ['text'] } },
-        { id: 'bad id' },
+        { id: 'z/z', name: 'Zed', architecture: text },
+        { id: 'a/draw', name: 'Draw', architecture: { ...text, output_modalities: ['image'] } },
+        { id: 'a/a', name: 'Alpha', architecture: text },
+        { id: 'bad id', architecture: text },
         null,
       ],
-    });
-    expect(models.map((model) => model.id)).toEqual(['see-image-chat', 'gpt-x', 'z-chat']);
-    expect(() => parseModels({ error: 'x' })).toThrow(/格式/);
-    expect(() => parseModels({ data: [] })).toThrow(/没有/);
+    }));
+    expect((await models).map((model) => model.id)).toEqual(['a/a', 'z/z']);
+    expect(calls[0].url).toBe('https://openrouter.ai/api/v1/models');
+    expect(calls[0].headers).toBeUndefined();
+    const go = load('opencode-go', reply(200, { data: [{ id: 'x', type: 'chat' }, { id: 'y', type: 'responses' }] }));
+    expect(await go.models).toEqual([{ id: 'x', name: 'x' }]);
   });
 
-  it('sends the key only where the list needs it', async () => {
-    const { http, calls } = recorder(reply(200, { data: [{ id: 'a' }] }), reply(200, { data: [{ id: 'b', type: 'chat' }] }), reply(401, {}));
-    await fetchModels('https://api.deepseek.com/v1', 'secret', http);
-    await fetchModels('https://opencode.ai/inference/go/openai/v1', 'secret', http);
-    expect(calls[0]).toMatchObject({ url: 'https://api.deepseek.com/v1/models', headers: { Authorization: 'Bearer secret' } });
-    expect(calls[1]).toMatchObject({ url: 'https://opencode.ai/inference/go/v1/models', headers: {} });
-    expect(calls[1].headers.Authorization).toBeUndefined();
-    await expect(fetchModels('https://api.openai.com/v1', 'wrong', http)).rejects.toThrow(/密钥无效/);
+  it('says why a list could not be used', async () => {
+    await expect(load('openrouter', reply(503, {})).models).rejects.toThrow(/503/);
+    await expect(load('openrouter', reply(200, { error: 'x' })).models).rejects.toThrow(/格式无效/);
+    await expect(load('openrouter', reply(200, { data: [] })).models).rejects.toThrow(/没有返回/);
+  });
+});
+
+describe('model vendors', () => {
+  it('groups by company, common ones first', () => {
+    const groups = groupByVendor([
+      { id: 'acme/one', name: 'Acme Labs: One' },
+      { id: 'kimi-k3', name: 'Kimi K3' },
+      { id: '~deepseek/latest', name: 'DeepSeek: Latest' },
+      { id: 'deepseek/v4', name: 'DeepSeek: V4' },
+    ]);
+    expect(groups.map((group) => [group.name, group.models.length])).toEqual([['DeepSeek', 2], ['Moonshot', 1], ['Acme Labs', 1]]);
+    expect(shortModelName({ id: 'deepseek/v4', name: 'DeepSeek: V4' })).toBe('V4');
+  });
+
+  it('ships a logo for every common company', () => {
+    for (const key of COMMON_VENDORS) expect(existsSync(`public/providers/vendor-${key}.svg`), key).toBe(true);
   });
 });
 
@@ -83,7 +107,7 @@ describe('chat requests', () => {
     const refusal = (name: string) => reply(400, { error: { message: `Unsupported parameter: '${name}'` } });
     const ping = recorder(refusal('max_tokens'), ok());
     await pingAi(settings(), ping.http);
-    expect(ping.calls.map((call) => call.body.max_tokens)).toEqual([5, undefined]);
+    expect(ping.calls.map((call) => call.body.max_tokens)).toEqual([1, undefined]);
     const summary = recorder(refusal('temperature'), ok());
     const record = newRecord({ bvid: 'BV1xx411c7mD', aid: 1, cid: 2, title: 'T', owner: 'U', url: '' });
     expect((await summarize(record, settings(), summary.http)).summary).toBe('好');
@@ -92,7 +116,7 @@ describe('chat requests', () => {
 
   it('does not repeat other failures, and explains them', async () => {
     const { http, calls } = recorder(reply(401, { error: { message: 'bad key' } }));
-    await expect(pingAi(settings(), http)).rejects.toThrow(/401.*密钥无效/);
+    await expect(pingAi(settings(), http)).rejects.toThrow(/401.*核对 API Key/);
     expect(calls).toHaveLength(1);
   });
 

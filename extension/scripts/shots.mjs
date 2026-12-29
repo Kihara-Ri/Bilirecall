@@ -7,7 +7,7 @@
 import { chromium } from 'playwright-core';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, writeFile } from 'node:fs/promises';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = path.join(root, '.tmp/shots');
@@ -303,6 +303,8 @@ window.__snapshot = (identity) =>
 </body></html>`;
 }
 
+// 页面用相对路径引用标志图片；harness 不在 dist 里，拷一份到旁边。
+await cp(path.join(root, 'public/providers'), path.join(outDir, 'providers'), { recursive: true });
 await writeFile(path.join(outDir, 'harness-content.html'), contentHarness());
 await writeFile(path.join(outDir, 'harness-popup.html'), harness('popup', 'popup.js'));
 await writeFile(path.join(outDir, 'harness-options.html'), harness('options', 'options.js'));

@@ -1,4 +1,4 @@
-import { providerFor } from './ai-connection';
+import { isOpenCodeGo } from './ai-connection';
 import { BiliVaultError } from './errors';
 import { clockLabel } from './outline';
 import type { AnalysisResult, Settings, SubtitleSegment, VideoRecord } from './types';
@@ -110,11 +110,11 @@ export function parseAnalysis(content: string, provider: string, model: string):
 function httpFailure(status: number, text: string): BiliVaultError {
   const tip =
     status === 401
-      ? 'API 密钥无效'
+      ? '请核对 API Key'
       : status === 402
         ? '账户余额不足'
         : status === 403
-          ? '这个密钥没有权限使用所选模型'
+          ? '请检查此 Key 对所选模型的访问权限'
           : status === 404
             ? '服务地址或模型 ID 不对'
             : status === 429
@@ -134,13 +134,17 @@ async function chat(
   const base = settings.ai.baseUrl.replace(/\/+$/, '');
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.ai.apiKey}` };
   // OpenCode Go 要求每次会话带一个标识；随机生成，不含用户信息。
-  if (providerFor(base).id === 'opencode-go') headers['x-opencode-session'] = `recall_${crypto.randomUUID()}`;
+  if (isOpenCodeGo(base)) headers['x-opencode-session'] = `recall_${crypto.randomUUID()}`;
   const signal = AbortSignal.timeout(timeoutMs);
   const send = (extra: Record<string, number>) =>
     http(`${base}/chat/completions`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ model: settings.ai.model, messages, ...extra }),
+      credentials: 'omit',
+      // 跟随跳转会把 Key 带到用户没填过的地址。
+      redirect: 'error',
+      cache: 'no-store',
       signal,
     });
   let status: number;
@@ -171,7 +175,7 @@ async function chat(
 
 export async function pingAi(settings: Settings, http: FetchLike = browserFetch): Promise<string> {
   // 只看有没有回复，不看内容：推理模型可能把很短的额度全用在思考上，正文是空的。
-  await chat(settings, [{ role: 'user', content: 'ping' }], { max_tokens: 5 }, PING_TIMEOUT_MS, http);
+  await chat(settings, [{ role: 'user', content: 'Reply OK.' }], { max_tokens: 1 }, PING_TIMEOUT_MS, http);
   return settings.ai.model;
 }
 

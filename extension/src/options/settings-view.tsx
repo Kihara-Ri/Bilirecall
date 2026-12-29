@@ -6,7 +6,7 @@ import { backupFilename, buildHistoryBackup, importBackup, parseBackup } from '.
 import { sendToBackground } from '../lib/messages';
 import type { SchemaReview } from '../lib/notion';
 import { downloadText } from '../lib/download';
-import { AiConnectionForm } from './ai-connection';
+import { AiConnectionForm, AiConnectionStatus } from './ai-connection';
 import { ensureOrigin } from './permissions';
 
 function Toggle({
@@ -77,7 +77,7 @@ export function SettingsView({
   records: VideoRecord[];
   refresh: () => Promise<void>;
   settings: Settings;
-  patch: (patch: DeepPartial<Settings>) => void;
+  patch: (patch: DeepPartial<Settings>) => Promise<boolean>;
   notify: (text: string, error?: boolean) => void;
   openHistory: () => void;
 }) {
@@ -358,7 +358,7 @@ export function SettingsView({
         </Toggle>
         {s.ai.enabled && (
           <div class="setting-fields">
-            <AiConnectionForm ai={s.ai} save={(connection) => patch({ ai: connection })} notify={notify} />
+            <AiConnectionStatus ai={s.ai} />
             <Field label="输出语言" value={s.ai.language} change={(value) => patch({ ai: { language: value } })} />
             <details class="advanced">
               <summary>高级设置</summary>
@@ -375,6 +375,7 @@ export function SettingsView({
           </div>
         )}
       </section>
+      {s.ai.enabled && <AiConnectionForm ai={s.ai} save={(connection) => patch({ ai: connection })} />}
       <section class="settings-section">
         <h2>Notion</h2>
         <Toggle

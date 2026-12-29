@@ -118,53 +118,78 @@ try {
   check('history removal does not delete knowledge', (await page.locator('.library-list > li').count()) === 1);
   await page.getByRole('button', { name: '设置', exact: true }).click();
   check('page is kept in the address', (await page.evaluate(() => location.hash)) === '#settings');
-  check('single settings page has five main sections', (await page.locator('.settings-section h2').count()) === 5);
+  check('single settings page has six main sections', (await page.locator('.settings-section h2').count()) === 6);
   check('history backup actions are available', (await page.getByRole('button', { name: /^(导出完整历史|导入历史)$/ }).count()) === 2);
   check('advanced settings initially collapsed', (await page.locator('details.advanced[open]').count()) === 0);
   const ai = page.getByRole('switch', { name: /自动生成摘要/ });
   await ai.uncheck();
-  check('disabled AI hides the connection', (await page.locator('.ai-connection').count()) === 0);
-  await ai.check();
-  // 已配置时只显示一行；密钥不回显。
-  check('configured AI is one line', /OpenAI/.test(await page.locator('.ai-current').innerText()) && (await page.locator('.provider-choice').count()) === 0);
-  const modelList = (count, prefix) => ({ data: Array.from({ length: count }, (_, i) => ({ id: `${prefix}-${i + 1}`, name: `${prefix} ${i + 1}` })) });
+  check('disabled AI hides the connection', (await page.locator('.model-section, .connection-card').count()) === 0);
+  const textModel = { input_modalities: ['text'], output_modalities: ['text'] };
+  let listFails = true;
   const listKeys = [];
   await page.route(/\/models$/, (route) => {
-    listKeys.push(route.request().headers().authorization ?? '');
-    const url = route.request().url();
-    const list = url.includes('openrouter') ? modelList(30, 'router') : modelList(3, 'seek');
-    return route.fulfill({ json: list, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
+    listKeys.push(route.request().headers().authorization);
+    const headers = { 'access-control-allow-origin': '*' };
+    if (route.request().url().includes('opencode')) {
+      if (listFails) return route.fulfill({ status: 503, json: {}, headers });
+      return route.fulfill({ json: { data: [{ id: 'glm-9', type: 'chat', name: 'GLM 9' }, { id: 'glm-r', type: 'responses' }] }, headers });
+    }
+    const data = [
+      ...Array.from({ length: 70 }, (_, i) => ({ id: `qwen/q-${i}`, name: `Qwen: Q ${i}`, architecture: textModel })),
+      ...Array.from({ length: 14 }, (_, i) => ({ id: `lab${i}/m`, name: `Lab ${i}: M`, architecture: textModel })),
+      { id: 'deepseek/v4', name: 'DeepSeek: V4', architecture: textModel },
+    ];
+    return route.fulfill({ json: { data }, headers });
   });
-  await page.getByRole('button', { name: '更换', exact: true }).click();
-  const keyBox = page.getByLabel('API 密钥', { exact: true });
+  await ai.check();
+  const card = page.locator('.model-section');
   const saved = () => page.evaluate(() => window.__seed.settings.ai);
-  check('saved key is never shown', (await keyBox.inputValue()) === '' && /已保存/.test(await keyBox.getAttribute('placeholder')));
-  await page.locator('.provider-choice', { hasText: 'OpenRouter' }).click();
-  await page.waitForFunction(() => document.querySelectorAll('#ai-model option').length === 31);
-  check('public model list loads without a key', listKeys.at(-1) === '');
-  await page.getByLabel('搜索模型', { exact: true }).fill('router 30');
-  check('model search narrows the list', (await page.locator('#ai-model option').count()) === 2);
-  await page.locator('#ai-model').selectOption('router-30');
-  await page.getByRole('button', { name: '测试并保存', exact: true }).click();
-  check('a new provider needs its own key', /请填写 API 密钥/.test(await page.locator('.ai-connection .inline-error').innerText()));
-  await page.locator('.provider-choice', { hasText: 'DeepSeek' }).click();
-  check('switching provider clears the model', (await page.locator('#ai-model').inputValue()) === '');
+  const vendors = card.locator('.vendor-bubbles .bubble');
+  const models = card.locator('.model-bubbles .bubble');
+  const feedback = (text) => page.waitForFunction((value) => document.querySelector('.settings-feedback')?.textContent.includes(value), text);
+  check('current connection is spelled out with a masked key', /gpt-4o-mini[\s\S]*OpenAI 模型 · 经 自定义 API[\s\S]*••••/.test(await page.locator('.connection-card').innerText()));
+  check('the full key is never on the page', !(await page.locator('.workspace').innerHTML()).includes('sk-demo'));
+  check('an address saved before the upgrade opens as custom', (await page.getByLabel('API 基础地址').inputValue()) === 'https://api.openai.com/v1' && (await page.getByLabel('模型 ID').inputValue()) === 'gpt-4o-mini');
+  const keyBox = page.getByLabel('API Key', { exact: true });
+  check('a saved key can be kept', /已保存 .*留空则沿用/.test(await keyBox.getAttribute('placeholder')));
+  await page.getByLabel('API 基础地址').fill('https://other.example/v1');
+  check('another address does not inherit the key', /输入所选服务商/.test(await keyBox.getAttribute('placeholder')));
+  await page.getByRole('radio', { name: 'OpenCode Go' }).check();
+  await card.getByRole('button', { name: '重试加载' }).waitFor();
+  check('a failed list explains itself', /HTTP 503/.test(await card.locator('.catalog-status').innerText()));
+  listFails = false;
+  await card.getByRole('button', { name: '重试加载' }).click();
+  await models.first().waitFor();
+  check('a one-company list opens without a click', (await models.count()) === 1 && (await card.getByRole('searchbox').count()) === 0);
+  await page.getByRole('radio', { name: 'OpenRouter' }).check();
+  await vendors.first().waitFor();
+  check('model lists load without a key', listKeys.every((value) => !value));
+  check('common companies come first, the rest are folded', (await vendors.allInnerTexts()).join() === 'DeepSeek,Qwen');
+  await card.getByRole('button', { name: '更多 14 家' }).click();
+  check('all companies can be shown', (await vendors.count()) === 16);
+  await card.getByRole('button', { name: '收起' }).click();
+  check('the key is asked for only after a model is chosen', (await keyBox.count()) === 0);
+  await page.getByRole('radio', { name: 'Qwen', exact: true }).check();
+  check('a long company list is capped', (await models.count()) === 60 && /还有 10 个/.test(await card.innerText()));
+  await card.getByRole('searchbox').fill('v4');
+  check('search spans companies', (await models.allInnerTexts()).join() === 'DeepSeek: V4' && (await vendors.count()) === 0);
+  await page.getByRole('radio', { name: 'DeepSeek: V4' }).check();
+  await card.getByRole('searchbox').fill('');
+  check('choosing from search opens that company', await page.getByRole('radio', { name: 'DeepSeek', exact: true }).isChecked());
+  await page.getByRole('button', { name: '保存并测试', exact: true }).click();
+  await feedback('请填写所选服务商的 API Key');
   await keyBox.fill('bad');
-  await keyBox.blur();
-  await page.waitForFunction(() => document.querySelectorAll('#ai-model option').length === 4);
-  check('keyed list loads after the key is entered', listKeys.at(-1) === 'Bearer bad');
-  await page.locator('#ai-model').selectOption('seek-2');
-  await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-ai-form.png'), fullPage: true });
-  await page.getByRole('button', { name: '测试并保存', exact: true }).click();
-  await page.waitForFunction(() => /401/.test(document.querySelector('.ai-connection .inline-error')?.textContent ?? ''));
+  await page.getByRole('button', { name: '保存并测试', exact: true }).click();
+  await feedback('401');
   check('a failed test keeps the working connection', (await saved()).model === 'gpt-4o-mini' && (await saved()).apiKey === 'sk-demo');
+  await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-ai-form.png'), fullPage: true });
   await page.evaluate(() => {
     window.__failSave = true;
   });
-  await keyBox.fill('good');
-  await page.getByRole('button', { name: '测试并保存', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.save-status')?.textContent.includes('保存失败'));
-  check('failed save does not claim success', !(await page.locator('.save-status').textContent()).includes('已保存'));
+  await keyBox.fill('good-key-0123456789');
+  await page.getByRole('button', { name: '保存并测试', exact: true }).click();
+  await feedback('无法保存 API 配置');
+  check('failed save does not claim success', /保存失败/.test(await page.locator('.save-status').textContent()));
   await page.evaluate(() => {
     window.__failSave = false;
   });
@@ -172,8 +197,14 @@ try {
   await page.waitForFunction(() => document.querySelector('.save-status')?.textContent.includes('已保存'));
   check(
     'retry persists the edited value',
-    JSON.stringify([(await saved()).baseUrl, (await saved()).apiKey, (await saved()).model]) === JSON.stringify(['https://api.deepseek.com/v1', 'good', 'seek-2']),
+    JSON.stringify([(await saved()).baseUrl, (await saved()).apiKey, (await saved()).model]) === JSON.stringify(['https://openrouter.ai/api/v1', 'good-key-0123456789', 'deepseek/v4']),
   );
+  await page.getByRole('button', { name: '保存并测试', exact: true }).click();
+  await feedback('连接测试通过，已保存 deepseek/v4');
+  check('the card follows the saved connection', /deepseek\/v4[\s\S]*经 OpenRouter[\s\S]*good••••6789/.test(await page.locator('.connection-card').innerText()));
+  await page.getByRole('button', { name: '清除 API Key', exact: true }).click();
+  await feedback('API Key 已清除');
+  check('clearing removes only the key', (await saved()).apiKey === '' && (await saved()).model === 'deepseek/v4' && /待配置/.test(await page.locator('.saved-connection').innerText()));
   await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-settings.png'), fullPage: true });
   for (const width of [1280, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
