@@ -294,7 +294,7 @@ Recall                                   历史 知识库 设置
 ```sh
 npm run dev         # 开发循环：改 src/ 自动重建 + 热重载（见下）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：358 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
+npm run test        # Vitest：359 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
 npm run build       # esbuild → dist/
 npm run e2e         # 真实 Chromium 加载扩展跑完整场景（需已 build）
 npm run mcp:e2e     # MCP 完整链路：临时浏览器配置里跑真实扩展、桥接进程与 MCP 服务（需已 build）

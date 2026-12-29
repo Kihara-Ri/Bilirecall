@@ -165,6 +165,16 @@ describe('Notion property mapping', () => {
     const { plan: planned } = await plan({ properties: { Name: { type: 'title' }, UP主: { type: 'select' } } });
     expect((planned.page.properties as any)['UP主'].select.name).toBe('U');
   });
+
+  it('never sends an empty option name for a transcript without a language code', async () => {
+    // YouTube 转录稿面板抓到的字幕没有语言代码；空名字会让 Notion 拒绝整页。
+    for (const type of ['select', 'rich_text']) {
+      const { plan: planned } = await plan({ properties: { Name: { type: 'title' }, 字幕语言: { type } } }, (record) => {
+        record.subtitle!.track.language = '';
+      });
+      expect(JSON.stringify((planned.page.properties as any)['字幕语言'])).toContain('未知');
+    }
+  });
 });
 
 describe('schema review (测试连接)', () => {

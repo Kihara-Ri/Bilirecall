@@ -231,6 +231,8 @@ export function columnValues(record: VideoRecord): Array<{ name: string; candida
   const iso = (value: number) => new Date(value).toISOString().slice(0, 10);
   const created = iso(record.createdAt);
   const published = record.pubdate ? iso(record.pubdate * 1000) : created;
+  // YouTube 转录稿面板抓到的字幕语言代码是空串；空的选项名会让 Notion 拒绝整页。
+  const language = record.subtitle ? record.subtitle.track.language || '未知' : 'none';
   const entries: Array<{ name: string; candidates: Candidate[] }> = [
     { name: '视频ID', candidates: [['rich_text', { rich_text: rich(record.bvid) }]] },
     { name: 'URL', candidates: [['url', { url: record.url }], ['rich_text', { rich_text: rich(record.url) }]] },
@@ -256,8 +258,8 @@ export function columnValues(record: VideoRecord): Array<{ name: string; candida
     {
       name: '字幕语言',
       candidates: [
-        ['select', { select: { name: record.subtitle?.track.language ?? 'none' } }],
-        ['rich_text', { rich_text: rich(record.subtitle?.track.language ?? 'none') }],
+        ['select', { select: { name: language } }],
+        ['rich_text', { rich_text: rich(language) }],
       ],
     },
   ];
