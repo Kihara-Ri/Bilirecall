@@ -6,6 +6,7 @@ import { backupFilename, buildHistoryBackup, importBackup, parseBackup } from '.
 import { sendToBackground } from '../lib/messages';
 import type { SchemaReview } from '../lib/notion';
 import { downloadText } from '../lib/download';
+import { AgentAccess } from './agent-access';
 import { AiConnectionForm, AiConnectionStatus } from './ai-connection';
 import { ensureOrigin } from './permissions';
 
@@ -455,6 +456,7 @@ export function SettingsView({
           </div>
         )}
       </section>
+      <AgentAccess enabled={s.agent.enabled} save={(enabled) => patch({ agent: { enabled } })} notify={notify} />
       <details class="settings-section more-settings">
         <summary>更多</summary>
         <Toggle

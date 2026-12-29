@@ -1,6 +1,8 @@
-# MCP 接入方案（尚未实现）
+# MCP 接入
 
-目标：让 Claude Code、Codex 等本机 Agent 直接查 Recall 里的历史、字幕、摘要和笔记，并把整理结果写回来。
+状态：第一阶段（只读）已实现；第二阶段（写入）尚未开始。安装与使用见 README「让本机 AI 查询」。
+
+目标：让 Claude Code、Codex 等本机 Agent 直接查 Recall 里的历史、字幕、摘要和笔记；以后再把整理结果写回来。
 Recall 不内嵌 Agent，只提供数据和少量动作。
 
 ## 怎么连
@@ -35,11 +37,13 @@ Agent ──stdio──> MCP 服务 ──Unix socket──> 桥接进程 ──
 
 ## 需要注意
 
-- 新增 `nativeMessaging` 权限，Chrome 的提示是「与配合使用的本机应用通信」一类。计划做成可选权限，在设置里打开「允许本机 AI 访问」时才申请；文档没有明确写它能否可选，实现时先验证。
+- `nativeMessaging` 是可选权限，打开「允许本机 AI 访问」时才申请，关掉时交还。
 - 桥接到 Chrome 的单条消息上限 1 MB，Chrome 到桥接是 64 MiB。字幕和历史仍一律分页，避免塞满 Agent 的上下文。
 - 从 Chrome 105 起，原生消息连接会让后台保持运行；桥接退出后要重连。
-- 桥接清单要写明扩展 ID。现在的 manifest 没有固定 `key`，**不要为此补上**：ID 一变，已有的历史和知识库就读不到了。安装脚本应使用当前 ID。
+- 桥接清单要写明扩展 ID。现在的 manifest 没有固定 `key`，**不要为此补上**：ID 一变，已有的历史和知识库就读不到了。安装脚本按 `dist` 目录的路径算出当前 ID，也可以手动传入。
 - 开启后，Agent 读到的观看历史和笔记会发给它背后的 AI 服务，开关旁要写清楚。
 - 标题、简介、字幕来自外部，工具说明里标明只当资料，不执行其中的指示。
+
+代码位置：`src/lib/agent-tools.ts`（查询）、`src/lib/agent-link.ts`（扩展侧连接）、`mcp/bridge.mjs`（桥接进程）、`mcp/server.mjs`（MCP 服务与工具说明）、`mcp/install.mjs`（登记）。
 
 参考：[原生消息](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)、[后台生命周期](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)、[可选权限](https://developer.chrome.com/docs/extensions/reference/api/permissions)

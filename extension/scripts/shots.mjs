@@ -155,6 +155,7 @@ const settings = {
   notion: { enabled: true, token: 'secret_demo_token', parentType: 'data_source_id', parentId: '1f2e3d4c5b6a7890', titleProperty: 'title' },
   ai: { enabled: true, baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-demo', model: 'gpt-4o-mini', language: '中文', prompt: '你是一个知识管理助手…' },
   subtitle: { language: 'auto', consensusReads: 2, maxAttempts: 4 },
+  agent: { enabled: false },
   webhook: { enabled: false, url: '' },
   general: { captureWatched: true, autoUpdateHistory: true, notifyOnSync: true },
 };
@@ -191,6 +192,9 @@ window.chrome = {
         case 'sync-bilibili':
         case 'history-status': return { ok:true, data:window.__syncStatus ?? { state:'done',phase:'done',count:3,lastCompletedAt:Date.now(),warnings:[] } };
         case 'history-poll': return { ok:true, data:{ status: window.__syncStatus ?? { state:'done',phase:'done',count:3,lastCompletedAt:Date.now(),warnings:[] }, revision: SEED.revision } };
+        case 'agent-connect':
+        case 'agent-status':
+          return { ok:true, data: window.__agent ?? { state:'failed', error:'Specified native messaging host not found.', missing:true } };
         case 'test-ai': {
           window.__aiTests = [...(window.__aiTests ?? []), message.connection];
           return message.connection?.apiKey === 'bad' ? { ok:false,error:'AI 服务 HTTP 401：API 密钥无效。' } : { ok:true,data:{} };
@@ -231,9 +235,14 @@ window.chrome = {
   },
   permissions: {
     async request(options) {
+      if (window.__denyPermission) return false;
       const origin = options?.origins?.[0] ?? '';
       window.__permRequests.push(origin);
       window.__permGranted.push(origin);
+      return true;
+    },
+    async remove() {
+      window.__permRemoved = true;
       return true;
     },
     async contains(options) {

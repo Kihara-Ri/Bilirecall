@@ -118,9 +118,32 @@ try {
   check('history removal does not delete knowledge', (await page.locator('.library-list > li').count()) === 1);
   await page.getByRole('button', { name: '设置', exact: true }).click();
   check('page is kept in the address', (await page.evaluate(() => location.hash)) === '#settings');
-  check('single settings page has six main sections', (await page.locator('.settings-section h2').count()) === 6);
+  check('single settings page has seven main sections', (await page.locator('.settings-section h2').count()) === 7);
   check('history backup actions are available', (await page.getByRole('button', { name: /^(导出完整历史|导入历史)$/ }).count()) === 2);
   check('advanced settings initially collapsed', (await page.locator('details.advanced[open]').count()) === 0);
+  const agent = page.getByRole('switch', { name: /允许本机 AI 访问/ });
+  const agentSaved = () => page.evaluate(() => Boolean(window.__seed.settings.agent?.enabled));
+  check('agent access is off by default', !(await agent.isChecked()) && (await page.locator('.agent-status').count()) === 0);
+  await page.evaluate(() => {
+    window.__denyPermission = true;
+  });
+  await agent.click();
+  await page.getByText('未打开').waitFor();
+  check('refusing the permission leaves agent access off', !(await agent.isChecked()) && !(await agentSaved()));
+  await page.evaluate(() => {
+    window.__denyPermission = false;
+  });
+  await agent.click();
+  await page.getByText('npm run mcp:install').waitFor();
+  check('missing host program says what to run', await agentSaved());
+  await page.evaluate(() => {
+    window.__agent = { state: 'connected' };
+  });
+  await page.getByRole('button', { name: '重新连接' }).click();
+  await page.getByText('已就绪').waitFor();
+  await agent.click();
+  await page.waitForFunction(() => window.__permRemoved);
+  check('turning agent access off gives the permission back', !(await agentSaved()));
   const ai = page.getByRole('switch', { name: /自动生成摘要/ });
   await ai.uncheck();
   check('disabled AI hides the connection', (await page.locator('.model-section, .connection-card').count()) === 0);

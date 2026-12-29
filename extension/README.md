@@ -112,6 +112,23 @@ Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已�
 - **筛选栏不会被坏记录拖死**：渲染期一次异常会让整棵 Preact 视图停止更新（表现就是「卡在一个选项上，再也点不动」）。因此每行都包了错误边界（坏记录只跳过自己那一行），时间戳一律先过 `safeTime`（`Date` 表示不了的当未知并显示 `—`），旧记录缺失的 `steps` / 嵌套字段在 `normalizeRecord` 里补齐。
 - **轮询很便宜**：历史页只轮询「状态 + 归档版本号」（实测 1–4 毫秒），归档真的变了才重读记录。以前每 2 秒把整份归档（含字幕、摘要）搬一遍，实测 191 条记录时单次约 1.2 秒。
 
+## 让本机 AI 查询（MCP）
+
+Claude Code、Codex 等可以直接查 Recall 里的历史、字幕、摘要和笔记，只读，默认关闭。目前只支持 macOS，需要 Node.js，且 Chrome 要开着。
+
+1. 登记连接程序：`npm run mcp:install`。它写两个文件：Chrome 的原生消息清单和 `~/.local/share/recall-mcp/host`。扩展 ID 由 `dist` 的路径算出，和设置页显示的不一致时用 `npm run mcp:install -- <ID>`。
+2. 在设置里打开「允许本机 AI 访问」，同意权限提示，直到显示「已就绪」。
+3. 按安装命令打印的提示，把 Recall 加进 AI 工具。
+
+| 工具 | 用途 |
+| --- | --- |
+| `search_videos` | 搜知识库的标题、标签、笔记、摘要、简介和字幕，返回命中片段 |
+| `get_video` | 读一个视频的笔记、摘要和分页字幕，带时间链接 |
+| `search_history` | 按关键词、类型、日期、互动查完整观看历史，可列出每次观看 |
+| `list_pending` | 列出缺字幕、缺摘要或处理出错的视频 |
+
+项目目录移动后要重新登记。撤销用 `npm run mcp:uninstall`。设计说明见 [docs/mcp-plan.md](docs/mcp-plan.md)。
+
 ## 工作原理
 
 ```text
@@ -245,7 +262,7 @@ Recall                                   历史 知识库 设置
 - 常用操作（收录、重试）直接放在行上，其余收在 `⋯`；菜单点外面、按 Esc 或选中后收起。
 - 当前页面写在地址里（`#history` / `#library` / `#settings`），刷新、前进后退都能用；弹窗顶部可直达三个页面，已打开时切过去而不是新开标签。
 - 设置关闭功能保留配置，复杂项渐进展开；先收到后台保存成功回执才显示成功。
-- 适配窄窗口与键盘焦点，删除类操作用页内确认框，默认焦点在「取消」。`npm run ui-audit` 还会执行 44 项工作区与阅读页交互检查。
+- 适配窄窗口与键盘焦点，删除类操作用页内确认框，默认焦点在「取消」。`npm run ui-audit` 还会执行工作区与阅读页交互检查。
 
 ### 设计规则
 
@@ -277,9 +294,10 @@ Recall                                   历史 知识库 设置
 ```sh
 npm run dev         # 开发循环：改 src/ 自动重建 + 热重载（见下）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：340 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
+npm run test        # Vitest：358 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
 npm run build       # esbuild → dist/
 npm run e2e         # 真实 Chromium 加载扩展跑完整场景（需已 build）
+npm run mcp:e2e     # MCP 完整链路：临时浏览器配置里跑真实扩展、桥接进程与 MCP 服务（需已 build）
 npm run ui-audit    # 面板 / 设置页 / 阅读页的渲染 + 对比度 + 布局断言
 npm run verify      # typecheck + test + build
 node scripts/live-probe.mjs  # 对真实 B站 API 的非登录探针

@@ -11,6 +11,9 @@
     "tabs",
     "notifications"
   ],
+  "optional_permissions": [
+    "nativeMessaging"
+  ],
   "host_permissions": [
     "https://*.bilibili.com/*",
     "https://*.hdslb.com/*",

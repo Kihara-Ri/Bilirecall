@@ -1181,6 +1181,7 @@ a.outline-ts { font-variant-numeric: tabular-nums; margin-right: 6px; }
 @media (max-width: 650px) { .model-columns { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
 @media (max-width: 525px) { .provider-choices { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { .height-frame.height-ready { transition: none; } }
+.agent-status { display: grid; justify-items: start; gap: 8px; }
 .setting-description { padding: 12px 0; }
 .setting-description p { color: var(--text-2); font-size: 13px; margin: 4px 0 12px; }
 .setting-description > p:last-child { margin-bottom: 0; }

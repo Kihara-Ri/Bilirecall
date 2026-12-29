@@ -1,3 +1,5 @@
+import { AgentLink } from '../lib/agent-link';
+import { runAgentTool } from '../lib/agent-tools';
 import { archiveOf } from '../lib/archive';
 import { HistorySync } from '../lib/history-sync';
 import { HistoryDb, type HistoryItem } from '../lib/history-db';
@@ -108,6 +110,24 @@ async function refreshAlert(): Promise<void> {
   await chrome.action.setBadgeText({ text: alert ? '!' : '' });
   if (alert) await chrome.action.setBadgeBackgroundColor({ color: '#d03050' });
   await chrome.action.setTitle({ title: alert ? `Recall：${alert}` : 'Recall' });
+}
+
+const AGENT_ALARM = 'recall-agent';
+const agentLink = new AgentLink((tool, args) =>
+  runAgentTool(tool, args, {
+    records: () => repo.list(),
+    items: () => historyDb.items(),
+    events: () => historyDb.events(),
+    settings: () => repo.getSettings(),
+    notice: async () => historyAlert(await historySync.status(), (await repo.getSettings()).general.autoUpdateHistory),
+  }),
+);
+/** 连接会随后台休眠、连接程序退出而断开；开着时用闹钟定期接回来。 */
+async function syncAgent(): Promise<void> {
+  const { enabled } = (await repo.getSettings()).agent;
+  agentLink.sync(enabled);
+  if (!enabled) await chrome.alarms.clear(AGENT_ALARM);
+  else if (!(await chrome.alarms.get(AGENT_ALARM))) await chrome.alarms.create(AGENT_ALARM, { periodInMinutes: 1 });
 }
 
 const BACKFILL_KEY = 'history-backfill';
@@ -1062,6 +1082,7 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
       const saved = await repo.saveSettings(request.patch);
       // 开关自动更新后立刻对齐闹钟；打开时马上开一轮同步，不等下一个周期。
       void ensureHistoryTick();
+      await syncAgent();
       return { ok: true, data: saved };
     }
     case 'history-poll':
@@ -1232,6 +1253,11 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
     });
     case 'export-bundle':
       return { ok: true, data: buildBundle((await repo.list()).filter(inLibrary)) };
+    case 'agent-connect':
+      await syncAgent();
+      return { ok: true, data: agentLink.status() };
+    case 'agent-status':
+      return { ok: true, data: agentLink.status() };
     case 'open-options':
       await chrome.runtime.openOptionsPage();
       return { ok: true };
@@ -1264,6 +1290,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM) void processQueue(1);
   if (alarm.name === HISTORY_ALARM) void ensureHistoryTick();
+  if (alarm.name === AGENT_ALARM) void syncAgent();
 });
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -1280,4 +1307,5 @@ chrome.runtime.onStartup.addListener(() => {
 
 void processQueue(1);
 void ensureHistoryTick();
+void syncAgent();
 void backfillOnce().catch((error) => log('backfill failed', message(error)));

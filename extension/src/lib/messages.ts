@@ -157,6 +157,9 @@ export type RuntimeRequest =
   | { type: 'delete-record'; key: string }
   | { type: 'export-bundle' }
   | { type: 'request-origin'; origin: string }
+  /** 本机 AI 连接的状态；agent-connect 会先重试一次。 */
+  | { type: 'agent-status' }
+  | { type: 'agent-connect' }
   | { type: 'open-options' }
   | { type: 'stats' };
 

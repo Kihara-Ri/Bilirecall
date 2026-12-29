@@ -197,6 +197,10 @@ export interface Settings {
     enabled: boolean;
     url: string;
   };
+  /** 允许本机 AI Agent 经 MCP 读取；默认关闭。 */
+  agent: {
+    enabled: boolean;
+  };
   general: {
     captureWatched: boolean;
     autoUpdateHistory: boolean;
@@ -217,5 +221,6 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   subtitle: { language: 'auto', consensusReads: 2, maxAttempts: 4 },
   webhook: { enabled: false, url: '' },
+  agent: { enabled: false },
   general: { captureWatched: true, autoUpdateHistory: true, notifyOnSync: true },
 };

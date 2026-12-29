@@ -75,6 +75,13 @@ describe('store readiness', () => {
     expect(source).toContain('chrome.permissions.contains');
   });
 
+  it('asks for native messaging only when the user turns agent access on', () => {
+    expect(manifest.optional_permissions).toEqual(['nativeMessaging']);
+    expect(manifest.permissions).not.toContain('nativeMessaging');
+    // 固定 key 会改变扩展 ID，已有的历史和知识库就读不到了。
+    expect(manifest.key).toBeUndefined();
+  });
+
   it('keeps host permissions narrow', () => {
     const hosts = manifest.host_permissions as string[];
     expect(hosts).toEqual([
