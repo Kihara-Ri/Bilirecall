@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState, useRef } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { videoUrlAt } from '../lib/history';
 import { draftToNotes, notesToDraft, type NoteDraft } from '../lib/notes';
@@ -70,6 +70,7 @@ export function Viewer() {
   const [busy, setBusy] = useState<PipelineStep | 'notes' | ''>('');
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState<NoteDraft | null>(null);
+  const draftBase = useRef('');
 
   async function load() {
     if (!key) {
@@ -132,7 +133,7 @@ export function Viewer() {
     if (!record || !draft) return;
     setBusy('notes');
     const notes = draftToNotes(draft);
-    const result = await sendToBackground({ type: 'save-notes', key: record.key, notes });
+    const result = await sendToBackground({ type: 'save-notes', key: record.key, notes, base: draftBase.current });
     setBusy('');
     if (!result.ok) {
       // 草稿留在框里，可以直接再存一次。
@@ -140,8 +141,9 @@ export function Viewer() {
       return;
     }
     setError('');
-    setRecord({ ...record, userNotes: notes });
     setDraft(null);
+    // 存下来的可能比提交的多（期间有追加），以存储为准。
+    await load();
     setNotice('笔记已保存');
   }
 
@@ -312,7 +314,7 @@ export function Viewer() {
         <section class="card viewer-section" id="notes">
           <div class="viewer-section-head">
             <h2 class="viewer-h2">我的笔记</h2>
-            {!draft && <button onClick={() => setDraft(notesToDraft(notes))}>编辑</button>}
+            {!draft && <button onClick={() => { draftBase.current = notes.freeform; setDraft(notesToDraft(notes)); }}>编辑</button>}
           </div>
           {draft ? (
             <div class="note-form">

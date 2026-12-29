@@ -141,9 +141,14 @@ try {
   });
   await page.getByRole('button', { name: '重新连接' }).click();
   await page.getByText('已就绪').waitFor();
+  const writeSwitch = page.getByRole('switch', { name: /允许 AI 修改/ });
+  check('agent writing stays off until switched on separately', !(await writeSwitch.isChecked()));
+  await writeSwitch.click();
+  await page.waitForFunction(() => window.__seed.settings.agent.write === true);
   await agent.click();
   await page.waitForFunction(() => window.__permRemoved);
   check('turning agent access off gives the permission back', !(await agentSaved()));
+  check('turning access off also turns writing off', await page.evaluate(() => window.__seed.settings.agent.write === false));
   const ai = page.getByRole('switch', { name: /自动生成摘要/ });
   await ai.uncheck();
   check('disabled AI hides the connection', (await page.locator('.model-section, .connection-card').count()) === 0);

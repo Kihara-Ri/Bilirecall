@@ -114,7 +114,7 @@ Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已�
 
 ## 让本机 AI 查询（MCP）
 
-Claude Code、Codex 等可以直接查 Recall 里的历史、字幕、摘要和笔记，只读，默认关闭。目前只支持 macOS，需要 Node.js，且 Chrome 要开着。
+Claude Code、Codex 等可以直接查 Recall 里的历史、字幕、摘要和笔记，默认关闭，打开后默认只读。目前只支持 macOS，需要 Node.js，且 Chrome 要开着。
 
 1. 登记连接程序：`npm run mcp:install`。它写两个文件：Chrome 的原生消息清单和 `~/.local/share/recall-mcp/host`。扩展 ID 由 `dist` 的路径算出，和设置页显示的不一致时用 `npm run mcp:install -- <ID>`。
 2. 在设置里打开「允许本机 AI 访问」，同意权限提示，直到显示「已就绪」。
@@ -126,6 +126,12 @@ Claude Code、Codex 等可以直接查 Recall 里的历史、字幕、摘要和�
 | `get_video` | 读一个视频的笔记、摘要和分页字幕，带时间链接 |
 | `search_history` | 按关键词、类型、日期、互动查完整观看历史，可列出每次观看 |
 | `list_pending` | 列出缺字幕、缺摘要或处理出错的视频 |
+| `collect` | 把看过的 B站 视频收进知识库并抓字幕 |
+| `save_summary` | 保存 AI 写的摘要，标明来源并绑定字幕版本；已有摘要时要明确要求才覆盖 |
+| `add_note` | 在笔记末尾追加，带日期和「AI 记录」标记 |
+| `write_notion` | 按现有流程写入 Notion |
+
+后四个会修改数据，要另外打开「允许 AI 修改」。没有删除和改设置的工具。
 
 项目目录移动后要重新登记。撤销用 `npm run mcp:uninstall`。设计说明见 [docs/mcp-plan.md](docs/mcp-plan.md)。
 
@@ -294,7 +300,7 @@ Recall                                   历史 知识库 设置
 ```sh
 npm run dev         # 开发循环：改 src/ 自动重建 + 热重载（见下）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：359 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
+npm run test        # Vitest：366 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
 npm run build       # esbuild → dist/
 npm run e2e         # 真实 Chromium 加载扩展跑完整场景（需已 build）
 npm run mcp:e2e     # MCP 完整链路：临时浏览器配置里跑真实扩展、桥接进程与 MCP 服务（需已 build）

@@ -65,3 +65,15 @@ export function sameNotes(a: UserNotes, b: UserNotes): boolean {
   };
   return (a.freeform ?? '') === (b.freeform ?? '') && sameList(a.highlights, b.highlights) && sameList(a.questions, b.questions);
 }
+
+/**
+ * 保存是整段覆盖；编辑框打开期间别处（本机 AI）在末尾追加过内容时，把追加的部分接回去。
+ * base 是编辑框内容的来源版本，存储里的文字以它开头且更长，才算追加。
+ */
+export function keepAppended(next: UserNotes, stored: UserNotes | undefined, base: string | undefined): UserNotes {
+  const current = stored?.freeform ?? '';
+  if (base === undefined || current === base || !current.startsWith(base)) return next;
+  const extra = current.slice(base.length).trim();
+  if (!extra || next.freeform.includes(extra)) return next;
+  return { ...next, freeform: next.freeform.trim() ? `${next.freeform}\n${extra}` : extra };
+}

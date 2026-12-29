@@ -131,7 +131,8 @@ export type RuntimeRequest =
   | { type: 'get-current'; tabId?: number }
   | { type: 'get-record'; key: string }
   | { type: 'list-records'; query?: string }
-  | { type: 'save-notes'; key: string; notes: UserNotes }
+  /** base：编辑框内容来自哪个版本的随笔，用于保住期间追加的内容。 */
+  | { type: 'save-notes'; key: string; notes: UserNotes; base?: string }
   | { type: 'sync-now'; key: string; step?: PipelineStep }
   | { type: 'refresh-actions'; key: string; force?: boolean }
   | { type: 'test-relation' }

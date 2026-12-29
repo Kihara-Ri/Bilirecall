@@ -62,6 +62,7 @@ cookie 内容（本扩展不申请 `cookies` 权限，也不读取或导出 cook
 | 主机权限 `*.bilibili.com` / `*.hdslb.com` | 读取视频信息、互动状态与字幕 |
 | 主机权限 `www.youtube.com` | 读取视频播放器数据与字幕（含转录稿接口），全部在你打开 YouTube 视频页时发生 |
 | 主机权限 `api.notion.com` | 你开启 Notion 写入时创建页面 |
+| 「允许 AI 修改」（默认关闭） | 本机 AI 可收录视频、保存摘要、追加笔记、写入 Notion，不能删除或改设置 |
 | 可选权限 `nativeMessaging` | 只在你打开「允许本机 AI 访问」时申请，用来和本机连接程序通信；关掉开关即交还 |
 | 可选主机权限（`https://\*/*`、`http://localhost/*`、`http://127.0.0.1/*`） | 只在你点击「保存并测试 / 授权并测试 Webhook」时按需申请你填写的那个域名 |
 

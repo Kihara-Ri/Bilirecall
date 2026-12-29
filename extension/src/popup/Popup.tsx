@@ -104,7 +104,7 @@ export function Popup() {
    */
   const notesDirty = useRef(false);
   /** 待写入的（规范化后的）笔记；key 说明它属于哪个视频，切换视频时按它落库。 */
-  const draft = useRef<{ key: string; notes: UserNotes }>({ key: '', notes: emptyNotes() });
+  const draft = useRef<{ key: string; notes: UserNotes; base?: string }>({ key: '', notes: emptyNotes() });
   const saveTimer = useRef<number | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'warn' | 'bad' } | null>(null);
@@ -142,13 +142,13 @@ export function Popup() {
       if (incoming) {
         if (draft.current.key && draft.current.key !== incoming.key && notesDirty.current) {
           // The popup switched videos: persist the draft against the video it was written for.
-          void sendToBackground({ type: 'save-notes', key: draft.current.key, notes: draft.current.notes });
+          void sendToBackground({ type: 'save-notes', key: draft.current.key, notes: draft.current.notes, base: draft.current.base });
           notesDirty.current = false;
           setNotesStatus('saved');
         }
         if (!notesDirty.current) {
           const stored = incoming.userNotes ?? emptyNotes();
-          draft.current = { key: incoming.key, notes: stored };
+          draft.current = { key: incoming.key, notes: stored, base: stored.freeform };
           // 内容等价时保留原文：自动保存后的下一次轮询不该抹掉刚敲的行尾空白或空行。
           setNoteDraft((current) => (sameNotes(draftToNotes(current), stored) ? current : notesToDraft(stored)));
         }
@@ -249,7 +249,7 @@ export function Popup() {
     setNoteDraft(next);
     notesDirty.current = true;
     setNotesStatus('typing');
-    if (record) draft.current = { key: record.key, notes: draftToNotes(next) };
+    if (record) draft.current = { key: record.key, notes: draftToNotes(next), base: draft.current.base };
     window.clearTimeout(saveTimer.current);
     // Deliberately longer than the 1.5s poll: the dirty guard, not a lucky race, protects the draft.
     saveTimer.current = window.setTimeout(() => void flushNotes({ quiet: true }), 2000);
@@ -259,11 +259,13 @@ export function Popup() {
   async function flushNotes(options: { quiet?: boolean } = {}): Promise<void> {
     window.clearTimeout(saveTimer.current);
     if (!notesDirty.current) return;
-    const { key, notes: value } = draft.current;
+    const { key, notes: value, base } = draft.current;
     if (!key) return;
     setNotesStatus('saving');
-    const saved = await sendToBackground({ type: 'save-notes', key, notes: value });
+    const saved = await sendToBackground({ type: 'save-notes', key, notes: value, base });
     if (saved.ok) {
+      // 之后的编辑以刚提交的文字为基准。
+      if (draft.current.key === key) draft.current.base = value.freeform;
       notesDirty.current = false;
       setNotesStatus('saved');
       if (!options.quiet) setToast({ text: '笔记已保存，会一起进知识库', tone: 'ok' });

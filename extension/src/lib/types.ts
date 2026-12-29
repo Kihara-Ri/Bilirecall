@@ -200,6 +200,8 @@ export interface Settings {
   /** 允许本机 AI Agent 经 MCP 读取；默认关闭。 */
   agent: {
     enabled: boolean;
+    /** 另一个开关：允许收录、写摘要、记笔记和写 Notion。 */
+    write: boolean;
   };
   general: {
     captureWatched: boolean;
@@ -221,6 +223,6 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   subtitle: { language: 'auto', consensusReads: 2, maxAttempts: 4 },
   webhook: { enabled: false, url: '' },
-  agent: { enabled: false },
+  agent: { enabled: false, write: false },
   general: { captureWatched: true, autoUpdateHistory: true, notifyOnSync: true },
 };

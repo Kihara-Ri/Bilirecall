@@ -155,7 +155,7 @@ const settings = {
   notion: { enabled: true, token: 'secret_demo_token', parentType: 'data_source_id', parentId: '1f2e3d4c5b6a7890', titleProperty: 'title' },
   ai: { enabled: true, baseUrl: 'https://api.openai.com/v1', apiKey: 'sk-demo', model: 'gpt-4o-mini', language: '中文', prompt: '你是一个知识管理助手…' },
   subtitle: { language: 'auto', consensusReads: 2, maxAttempts: 4 },
-  agent: { enabled: false },
+  agent: { enabled: false, write: false },
   webhook: { enabled: false, url: '' },
   general: { captureWatched: true, autoUpdateHistory: true, notifyOnSync: true },
 };

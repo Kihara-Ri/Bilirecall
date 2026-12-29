@@ -2,12 +2,24 @@ import { BiliVaultError } from './errors';
 import { inLibrary, interaction, historyTime, playbackUrl, videoUrlAt, type HistoryFilter } from './history';
 import { buildEntries, filterEntries, groupViewings, KIND_LABELS, type HistoryEntry, type KindFilter } from './history-entries';
 import type { HistoryEvent, StoredItem } from './history-db';
-import { analysisFresh, notionFresh, notionUsable } from './pipeline';
+import type { PipelineResult } from './messages';
+import { analysisFresh, notionFresh, notionMissing, notionUsable } from './pipeline';
 import { safeTime } from './time';
 import type { Settings, SubtitleSegment, VideoRecord } from './types';
 
+/** 写入动作由后台实现：要走记录锁和现有流水线。 */
+export interface AgentWriter {
+  /** 在记录锁内读最新记录、修改、写回。 */
+  update: (key: string, change: (record: VideoRecord) => void) => Promise<VideoRecord>;
+  /** 为历史库里还没有记录的普通视频建一条，返回 key；其他类型返回 undefined。 */
+  create: (contentKey: string) => Promise<string | undefined>;
+  run: (key: string, step: 'subtitle' | 'notion') => Promise<PipelineResult>;
+}
+/** 等流水线的上限，要短于桥接进程的超时。 */
+const WAIT_MS = 18_000;
+
 /**
- * 给本机 AI Agent 的只读查询。返回值直接进 Agent 的上下文，所以一律分页、只给用得上的字段，
+ * 给本机 AI Agent 的查询和少量写入。返回值直接进 Agent 的上下文，所以一律分页、只给用得上的字段，
  * 并且不碰设置里的密钥。工具的名称与参数说明在 mcp/server.mjs，两边要一起改。
  */
 export interface AgentSources {
@@ -17,6 +29,7 @@ export interface AgentSources {
   settings: () => Promise<Settings>;
   /** 历史更新中断时的说明；结果可能不是最新的，要让 Agent 知道。 */
   notice: () => Promise<string | undefined>;
+  write: AgentWriter;
 }
 type Args = Record<string, unknown>;
 
@@ -232,6 +245,8 @@ async function getVideo(args: Args, sources: AgentSources) {
     // 翻后面的字幕时不重复给前面已经看过的内容。
     ...(number === 1
       ? {
+          // save_summary 要带上它，字幕在读和写之间换过就拒绝。
+          subtitle_version: subtitle?.digest.slice(0, 12),
           description: record.description || undefined,
           notes: noteLines(record).length ? userNotes : undefined,
           summary: analysis
@@ -321,11 +336,133 @@ async function listPending(args: Args, sources: AgentSources) {
   };
 }
 
+async function writable(args: Args, sources: AgentSources) {
+  if (!(await sources.settings()).agent.write)
+    throw new BiliVaultError('用户没有允许 AI 修改。需要时请用户在 Recall 设置里打开「允许 AI 修改」');
+  const id = text(args, 'id');
+  if (!id) throw new BiliVaultError('请给出 id，可以是搜索结果里的 id、BV 号或视频链接');
+  return { id, record: findRecord(await sources.records(), id).record };
+}
+async function existing(args: Args, sources: AgentSources): Promise<VideoRecord> {
+  const { record } = await writable(args, sources);
+  if (!record) throw new BiliVaultError('Recall 里没有这个视频的记录，请先用 collect 收录');
+  return record;
+}
+/** 流水线可能比一次调用久；超时不代表失败，告诉 Agent 稍后再查。 */
+async function settle(run: Promise<PipelineResult>): Promise<PipelineResult | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), WAIT_MS);
+  });
+  try {
+    return await Promise.race([run, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function collect(args: Args, sources: AgentSources) {
+  const found = await writable(args, sources);
+  let { record } = found;
+  if (!record) {
+    const video = /BV[0-9A-Za-z]{10}/.exec(found.id)?.[0] ?? found.id;
+    const item = (await sources.items()).find((entry) => entry.business === 'archive' && entry.bvid === video);
+    const key = item ? await sources.write.create(item.content_key) : undefined;
+    if (!key) throw new BiliVaultError('观看历史里没有这个普通视频。collect 只能收录看过的 B站 视频，直播、专栏、番剧不行');
+    record = (await sources.records()).find((entry) => entry.key === key);
+    if (!record) throw new BiliVaultError('没能建立记录，请再试一次');
+  }
+  const saved = await sources.write.update(record.key, (latest) => {
+    latest.library = { saved: true };
+  });
+  const basics = { id: saved.key, title: saved.title, collected: true };
+  if (saved.subtitle) return { ...basics, subtitle: '已有' };
+  const result = await settle(sources.write.run(saved.key, 'subtitle'));
+  if (!result) return { ...basics, subtitle: '还在抓取，稍后用 get_video 查看' };
+  const failed = result.steps.find((step) => step.state === 'error');
+  return { ...basics, subtitle: failed ? `没抓到：${failed.error}` : '已抓到' };
+}
+
+function strings(args: Args, name: string): string[] {
+  const value = args[name];
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 50 || value.some((line) => typeof line !== 'string'))
+    throw new BiliVaultError(`${name} 要是不超过 50 条的文字列表`);
+  return (value as string[]).map((line) => line.trim()).filter(Boolean);
+}
+
+async function saveSummary(args: Args, sources: AgentSources) {
+  const record = await existing(args, sources);
+  const summary = text(args, 'summary');
+  const version = text(args, 'subtitle_version');
+  const outline = strings(args, 'outline');
+  const keyPoints = strings(args, 'key_points');
+  const model = text(args, 'model') || '未说明型号';
+  if (!summary) throw new BiliVaultError('summary 不能为空');
+  if (summary.length > 8000 || [...outline, ...keyPoints].join('').length > 16000) throw new BiliVaultError('摘要太长，请压缩后再保存');
+  if (args.replace !== undefined && typeof args.replace !== 'boolean') throw new BiliVaultError('replace 要是 true 或 false');
+  const saved = await sources.write.update(record.key, (latest) => {
+    // 在锁内核对：读和写之间字幕或摘要都可能变过。
+    if (!latest.subtitle) throw new BiliVaultError('这个视频没有字幕，不能保存摘要');
+    if (!version || !latest.subtitle.digest.startsWith(version) || version.length < 12)
+      throw new BiliVaultError('subtitle_version 与当前字幕不一致，请重新用 get_video 读取后再总结');
+    if (latest.analysis && analysisFresh(latest) && args.replace !== true)
+      throw new BiliVaultError('已经有摘要了。用户明确要求覆盖时，带上 replace: true');
+    latest.analysis = {
+      summary, outline, keyPoints, provider: 'AI Agent', model: model.slice(0, 80),
+      createdAt: Date.now(), subtitleDigest: latest.subtitle.digest,
+    };
+    latest.steps = { ...latest.steps, analysis: { state: 'ok', at: Date.now() } };
+    latest.library = { saved: true };
+  });
+  return { id: saved.key, title: saved.title, saved: true };
+}
+
+async function addNote(args: Args, sources: AgentSources) {
+  const record = await existing(args, sources);
+  const note = text(args, 'text');
+  if (!note) throw new BiliVaultError('text 不能为空');
+  if (note.length > 4000) throw new BiliVaultError('一次最多记 4000 字');
+  // 带上来源和日期，用户回看时分得清哪些不是自己敲的。
+  const line = `（AI 记录 ${stamp(Date.now())!.slice(0, 10)}）${note}`;
+  let added = false;
+  const saved = await sources.write.update(record.key, (latest) => {
+    const before = latest.userNotes?.freeform ?? '';
+    // 超时重试时不重复记。
+    if (before.includes(line)) return;
+    latest.userNotes = {
+      highlights: latest.userNotes?.highlights ?? [],
+      questions: latest.userNotes?.questions ?? [],
+      freeform: before.trim() ? `${before}\n${line}` : line,
+    };
+    latest.library = { saved: true };
+    added = true;
+  });
+  return { id: saved.key, title: saved.title, added, ...(added ? {} : { reason: '同样的内容已经记过' }) };
+}
+
+async function writeNotion(args: Args, sources: AgentSources) {
+  const record = await existing(args, sources);
+  const settings = await sources.settings();
+  if (!notionUsable(settings)) throw new BiliVaultError(`不能写入 Notion：${notionMissing(settings.notion)}`);
+  const basics = { id: record.key, title: record.title };
+  const result = await settle(sources.write.run(record.key, 'notion'));
+  if (!result) return { ...basics, state: '还在写入，稍后用 get_video 查看 notion_url，不要马上重试' };
+  const failed = result.steps.find((step) => step.state !== 'ok');
+  if (failed) throw new BiliVaultError(failed.error ?? failed.reason ?? '没有写入');
+  const latest = (await sources.records()).find((entry) => entry.key === record.key);
+  return { ...basics, written: true, notion_url: latest?.steps.notion.url };
+}
+
 const TOOLS: Record<string, (args: Args, sources: AgentSources) => Promise<unknown>> = {
   search_videos: searchVideos,
   get_video: getVideo,
   search_history: searchHistory,
   list_pending: listPending,
+  collect: collect,
+  save_summary: saveSummary,
+  add_note: addNote,
+  write_notion: writeNotion,
 };
 
 export async function runAgentTool(name: unknown, args: unknown, sources: AgentSources): Promise<unknown> {

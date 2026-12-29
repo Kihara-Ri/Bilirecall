@@ -1,3 +1,4 @@
+import { keepAppended } from '../lib/notes';
 import { AgentLink, type AgentStatus } from '../lib/agent-link';
 import { runAgentTool } from '../lib/agent-tools';
 import { archiveOf } from '../lib/archive';
@@ -120,6 +121,17 @@ const agentLink = new AgentLink((tool, args) =>
     events: () => historyDb.events(),
     settings: () => repo.getSettings(),
     notice: async () => historyAlert(await historySync.status(), (await repo.getSettings()).general.autoUpdateHistory),
+    write: {
+      update: (key, change) =>
+        withRecord(key, async () => {
+          const record = await repo.get(key);
+          if (!record) throw new BiliVaultError('记录已被删除');
+          change(record);
+          return repo.upsert(record);
+        }),
+      create: recordKeyForItem,
+      run: (key, step) => runPipeline(key, { only: step }),
+    },
   }),
 );
 /** 连接会随后台休眠、连接程序退出而断开；开着时用闹钟定期接回来。 */
@@ -1046,7 +1058,7 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
     case 'save-notes': return withRecord(request.key, async () => {
       const record = await repo.get(request.key);
       if (!record) return { ok: false, error: '记录不存在' };
-      record.userNotes = request.notes;
+      record.userNotes = keepAppended(request.notes, record.userNotes, request.base);
       record.library = { saved: true };
       await repo.upsert(record);
       // Saving a note is intent to keep this video, whether or not it was liked.

@@ -7,11 +7,13 @@ const PERMISSION = { permissions: ['nativeMessaging' as const] };
 /** 允许本机 AI 访问：权限在打开开关时才申请，关掉时一并交还。 */
 export function AgentAccess({
   enabled,
+  write,
   save,
   notify,
 }: {
   enabled: boolean;
-  save: (enabled: boolean) => Promise<boolean>;
+  write: boolean;
+  save: (patch: { enabled?: boolean; write?: boolean }) => Promise<boolean>;
   notify: (text: string, error?: boolean) => void;
 }) {
   const [status, setStatus] = useState<AgentStatus>({ state: 'off' });
@@ -33,7 +35,8 @@ export function AgentAccess({
       notify('没有获得与本机程序通信的权限，未打开', true);
       return;
     }
-    await save(next);
+    // 关掉访问时把写入一起关掉，下次打开仍从只读开始。
+    await save(next ? { enabled: true } : { enabled: false, write: false });
     if (next) await read('agent-connect');
     else await chrome.permissions.remove(PERMISSION).catch(() => false);
   }
@@ -45,7 +48,7 @@ export function AgentAccess({
         <span>
           <strong>允许本机 AI 访问</strong>
           <small>
-            Claude Code、Codex 等可以查询观看历史、字幕、摘要和笔记，不能修改。查到的内容会发送给它们背后的 AI 服务。
+            Claude Code、Codex 等可以查询观看历史、字幕、摘要和笔记。查到的内容会发送给它们背后的 AI 服务。
           </small>
         </span>
         <input
@@ -69,6 +72,15 @@ export function AgentAccess({
           {status.missing && <p class="quiet">扩展 ID：{chrome.runtime.id}</p>}
           {status.state === 'failed' && <button onClick={() => void read('agent-connect')}>重新连接</button>}
         </div>
+      )}
+      {enabled && (
+        <label class="setting-toggle">
+          <span>
+            <strong>允许 AI 修改</strong>
+            <small>收录看过的视频、保存摘要、在笔记末尾追加、写入 Notion。不能删除，也不能改设置。</small>
+          </span>
+          <input type="checkbox" role="switch" checked={write} onChange={(event) => void save({ write: event.currentTarget.checked })} />
+        </label>
       )}
     </section>
   );

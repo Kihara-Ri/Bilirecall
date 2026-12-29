@@ -456,7 +456,7 @@ export function SettingsView({
           </div>
         )}
       </section>
-      <AgentAccess enabled={s.agent.enabled} save={(enabled) => patch({ agent: { enabled } })} notify={notify} />
+      <AgentAccess enabled={s.agent.enabled} write={s.agent.write} save={(agent) => patch({ agent })} notify={notify} />
       <details class="settings-section more-settings">
         <summary>更多</summary>
         <Toggle

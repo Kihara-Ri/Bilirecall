@@ -63,7 +63,7 @@ let context;
 try {
   const hello = await mcp.ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert.equal(hello.result.protocolVersion, '2025-06-18');
-  assert.equal((await mcp.ask('tools/list')).result.tools.length, 4);
+  assert.equal((await mcp.ask('tools/list')).result.tools.length, 8);
   assert.equal((await mcp.ask('nope')).error.code, -32601);
   pass('handshake and tool list work without Chrome');
   assert.match((await mcp.call('search_videos')).error, /连不上 Recall/);
@@ -109,7 +109,7 @@ try {
     const record = {
       key: 'BV1xx411c7mD:2', site: 'bilibili', bvid: 'BV1xx411c7mD', aid: 1, cid: 2, page: 1, title: '超长讲座', owner: 'UP', url: '', tags: [],
       library: { saved: true }, createdAt: 1, updatedAt: 1,
-      subtitle: { track: { id: '1', language: 'zh', label: '中文', source: 'page' }, availableTracks: [], segments, plainText: segments.map((s) => s.content).join('\n'), digest: 'd', fetchedAt: 1, observations: 2, warnings: [] },
+      subtitle: { track: { id: '1', language: 'zh', label: '中文', source: 'page' }, availableTracks: [], segments, plainText: segments.map((s) => s.content).join('\n'), digest: 'abcdef0123456789', fetchedAt: 1, observations: 2, warnings: [] },
     };
     await chrome.storage.local.set({ 'record-index': [record.key], [`rec:${record.key}`]: record });
     const db = await new Promise((resolve, reject) => { const open = indexedDB.open('recall-history'); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
@@ -135,6 +135,25 @@ try {
   assert.match((await mcp.call('search_history', { from: '昨天' })).error, /日期/);
   assert.ok(!JSON.stringify([await mcp.call('list_pending'), video]).includes('sk-private'));
   pass('bad arguments are explained; keys never leave');
+
+  const target = found.videos[0].id;
+  assert.match((await mcp.call('add_note', { id: target, text: 'x' })).error, /没有允许/);
+  await send({ type: 'save-settings', patch: { agent: { write: true } } });
+  const noted = await mcp.call('add_note', { id: target, text: '链路测试笔记' });
+  assert.equal(noted.added, true, JSON.stringify(noted));
+  const version = (await mcp.call('get_video', { id: target })).subtitle_version;
+  assert.equal((await mcp.call('save_summary', { id: target, subtitle_version: version, summary: '链路摘要', model: 'test' })).saved, true);
+  const after = await mcp.call('get_video', { id: target });
+  assert.equal(after.summary.text, '链路摘要');
+  assert.match(after.notes.freeform, /链路测试笔记/);
+  // 用打开编辑框时的旧内容保存，追加的笔记要保住。
+  await send({ type: 'save-notes', key: target, base: '', notes: { highlights: [], questions: [], freeform: '用户自己写的' } });
+  assert.match((await mcp.call('get_video', { id: target })).notes.freeform, /用户自己写的[\s\S]*链路测试笔记/);
+  const collected = await mcp.call('collect', { id: 'BV0000009999' });
+  assert.equal(collected.collected, true, JSON.stringify(collected));
+  assert.equal((await mcp.call('get_video', { id: 'BV0000009999' })).in_library, true);
+  assert.match((await mcp.call('write_notion', { id: target })).error, /Notion/);
+  pass('writes reach the extension only with the second switch');
 
   await send({ type: 'save-settings', patch: { agent: { enabled: false } } });
   await until('关闭后断开', async () => (await mcp.call('search_videos')).error);

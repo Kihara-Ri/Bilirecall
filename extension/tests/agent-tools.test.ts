@@ -28,6 +28,15 @@ function sources(records: VideoRecord[], items: StoredItem[] = [], events: Histo
     events: async () => events,
     settings: async () => ({ ...DEFAULT_SETTINGS, ai: { ...DEFAULT_SETTINGS.ai, apiKey: 'sk-secret' } }),
     notice: async () => undefined,
+    write: {
+      update: async (key, change) => {
+        const record = records.find((entry) => entry.key === key)!;
+        change(record);
+        return record;
+      },
+      create: async () => undefined,
+      run: async () => ({ ok: true, steps: [] }),
+    },
   };
 }
 const run = (tool: string, args: unknown, from: AgentSources): Promise<any> => runAgentTool(tool, args, from);
@@ -133,6 +142,57 @@ describe('list_pending', () => {
   });
 });
 
+describe('write tools', () => {
+  const allow = (records: VideoRecord[], items: StoredItem[] = []): AgentSources => ({
+    ...sources(records, items),
+    settings: async () => ({ ...DEFAULT_SETTINGS, agent: { enabled: true, write: true } }),
+  });
+  const withSubtitle = () => video('BV1jjjjjjjjj', '可写', { subtitle: { ...subtitle([[0, 'x']])!, digest: 'abcdef0123456789' } });
+
+  it('changes nothing unless the second switch is on', async () => {
+    const record = withSubtitle();
+    for (const name of ['collect', 'save_summary', 'add_note', 'write_notion'])
+      await expect(run(name, { id: record.key, text: 'a', summary: 'a' }, sources([record]))).rejects.toThrow(/没有允许/);
+    expect(record.userNotes.freeform).toBe('');
+    expect(record.analysis).toBeUndefined();
+  });
+
+  it('appends a dated note once and keeps what was there', async () => {
+    const record = withSubtitle();
+    record.userNotes.freeform = '我自己写的';
+    const from = allow([record]);
+    expect((await run('add_note', { id: record.key, text: '记一下' }, from)).added).toBe(true);
+    expect((await run('add_note', { id: record.key, text: '记一下' }, from)).added).toBe(false);
+    expect(record.userNotes.freeform).toMatch(/^我自己写的\n（AI 记录 \d{4}-\d\d-\d\d）记一下$/);
+  });
+
+  it('binds a summary to the subtitle it was read from and will not overwrite silently', async () => {
+    const record = withSubtitle();
+    const from = allow([record]);
+    const read = await run('get_video', { id: record.key }, from);
+    expect(read.subtitle_version).toBe('abcdef012345');
+    const save = (over: object) => run('save_summary', { id: record.key, summary: '新摘要', subtitle_version: read.subtitle_version, ...over }, from);
+    for (const wrong of ['', 'abc', '000000000000']) await expect(save({ subtitle_version: wrong })).rejects.toThrow(/不一致/);
+    await save({ model: 'M1' });
+    expect(record.analysis).toMatchObject({ summary: '新摘要', provider: 'AI Agent', model: 'M1', subtitleDigest: 'abcdef0123456789' });
+    await expect(save({ summary: '再来' })).rejects.toThrow(/已经有摘要/);
+    await save({ summary: '再来', replace: true });
+    expect(record.analysis!.summary).toBe('再来');
+  });
+
+  it('collects only videos found in the history', async () => {
+    await expect(run('collect', { id: 'BV1kkkkkkkkk' }, allow([]))).rejects.toThrow(/历史里没有/);
+    const record = video('BV1llllllllll', '未收录', { library: { saved: false } });
+    expect(await run('collect', { id: record.key }, allow([record]))).toMatchObject({ collected: true });
+    expect(record.library).toEqual({ saved: true });
+  });
+
+  it('explains why Notion cannot be written', async () => {
+    const record = withSubtitle();
+    await expect(run('write_notion', { id: record.key }, allow([record]))).rejects.toThrow(/不能写入 Notion/);
+  });
+});
+
 describe('agent requests', () => {
   it('refuses bad arguments instead of guessing', async () => {
     const from = sources([]);
@@ -155,8 +215,8 @@ describe('agent requests', () => {
     const server = readFileSync('mcp/server.mjs', 'utf8');
     const source = readFileSync('src/lib/agent-tools.ts', 'utf8');
     const declared = [...server.matchAll(/^    '([a-z_]+)',$/gm)].map((match) => match[1]);
-    const answered = [...source.matchAll(/^  ([a-z]+_[a-z]+): \w+,$/gm)].map((match) => match[1]);
-    expect(declared).toHaveLength(4);
+    const answered = [...source.matchAll(/^  ([a-z_]+): [a-z]\w+,$/gm)].map((match) => match[1]);
+    expect(declared).toHaveLength(8);
     expect(declared).toEqual(answered);
     expect(readFileSync('mcp/shared.mjs', 'utf8')).toContain(/AGENT_HOST = '(.+)'/.exec(readFileSync('src/lib/agent-link.ts', 'utf8'))![1]);
   });

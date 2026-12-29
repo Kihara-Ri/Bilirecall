@@ -49,7 +49,7 @@ const server = net.createServer((socket) => {
         waiting.delete(id);
         if (!socket.destroyed) socket.write(`${JSON.stringify({ ok, data, error })}\n`);
       };
-      const timer = setTimeout(() => finish({ ok: false, error: 'Recall 没有及时回答，请再试一次' }), TIMEOUT_MS);
+      const timer = setTimeout(() => finish({ ok: false, error: 'Recall 没有及时回答。如果是修改操作，先查询确认是否已完成，再决定是否重试' }), TIMEOUT_MS);
       waiting.set(id, finish);
       toExtension({ id, tool: request?.tool, args: request?.args });
     },
