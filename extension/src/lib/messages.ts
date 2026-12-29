@@ -1,3 +1,4 @@
+import type { AiConnection } from './ai-connection';
 import type { DeepPartial, Settings, UserNotes, VideoRecord } from './types';
 import type { ActionSignal } from './events';
 import type { YouTubeHistoryVideo } from './youtube';
@@ -150,7 +151,8 @@ export type RuntimeRequest =
   /** 删除某一次观看（可能由多个原始事件合并而成）。 */
   | { type: 'remove-viewing'; contentKey: string; events: Array<{ event_id: string; content_key: string; view_at: number }> }
   | { type: 'import-youtube'; items: YouTubeHistoryVideo[] }
-  | { type: 'test-ai' }
+  /** 带 connection 时测试还没保存的配置；三项必须齐全，不会拿已存的密钥去配新地址。 */
+  | { type: 'test-ai'; connection?: AiConnection }
   | { type: 'probe-login' }
   | { type: 'delete-record'; key: string }
   | { type: 'export-bundle' }

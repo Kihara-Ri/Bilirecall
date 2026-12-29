@@ -1117,6 +1117,22 @@ a.outline-ts { font-variant-numeric: tabular-nums; margin-right: 6px; }
 .setting-field > span { font-size: 13px; font-weight: 500; }
 .setting-field input, .setting-field select, .setting-field textarea { width: 100%; background: var(--surface); }
 .setting-field small { color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.setting-field > label { font-size: 13px; font-weight: 500; }
+.ai-connection { margin: 8px 0 16px; }
+.ai-connection fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ai-connection > fieldset > .quiet { margin-top: 12px; }
+.ai-current { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 6px; }
+.ai-current > div { flex: 1 1 160px; min-width: 0; }
+.ai-current strong { display: block; font-weight: 600; }
+.ai-current span { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.provider-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); gap: 8px; }
+.provider-choices legend { padding: 0 0 8px; font-size: 13px; font-weight: 500; }
+.provider-choice { position: relative; display: flex; align-items: center; gap: 8px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 6px; cursor: pointer; }
+.provider-choice:hover { background: var(--surface-2); }
+.provider-choice:has(input:checked) { border-color: var(--accent-fill); box-shadow: inset 0 0 0 1px var(--accent-fill); font-weight: 600; }
+.provider-choice:has(input:focus-visible) { outline: 2px solid var(--accent-fill); outline-offset: 2px; }
+.provider-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.ai-list-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .setting-description { padding: 12px 0; }
 .setting-description p { color: var(--text-2); font-size: 13px; margin: 4px 0 12px; }
 .setting-description > p:last-child { margin-bottom: 0; }

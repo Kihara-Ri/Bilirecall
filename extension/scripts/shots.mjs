@@ -191,6 +191,10 @@ window.chrome = {
         case 'sync-bilibili':
         case 'history-status': return { ok:true, data:window.__syncStatus ?? { state:'done',phase:'done',count:3,lastCompletedAt:Date.now(),warnings:[] } };
         case 'history-poll': return { ok:true, data:{ status: window.__syncStatus ?? { state:'done',phase:'done',count:3,lastCompletedAt:Date.now(),warnings:[] }, revision: SEED.revision } };
+        case 'test-ai': {
+          window.__aiTests = [...(window.__aiTests ?? []), message.connection];
+          return message.connection?.apiKey === 'bad' ? { ok:false,error:'AI 服务 HTTP 401：API 密钥无效。' } : { ok:true,data:{} };
+        }
         case 'save-settings': {
           if (window.__failSave) return { ok:false,error:'测试保存失败' };
           for (const [section, values] of Object.entries(message.patch)) SEED.settings[section] = { ...SEED.settings[section], ...values };

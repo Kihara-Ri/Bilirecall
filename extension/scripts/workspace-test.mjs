@@ -123,16 +123,46 @@ try {
   check('advanced settings initially collapsed', (await page.locator('details.advanced[open]').count()) === 0);
   const ai = page.getByRole('switch', { name: /自动生成摘要/ });
   await ai.uncheck();
-  check('disabled AI hides credentials', (await page.getByLabel('API 密钥', { exact: true }).count()) === 0);
+  check('disabled AI hides the connection', (await page.locator('.ai-connection').count()) === 0);
   await ai.check();
-  check(
-    'hidden settings retain their values',
-    (await page.getByLabel('API 密钥', { exact: true }).inputValue()) === 'sk-demo',
-  );
+  // 已配置时只显示一行；密钥不回显。
+  check('configured AI is one line', /OpenAI/.test(await page.locator('.ai-current').innerText()) && (await page.locator('.provider-choice').count()) === 0);
+  const modelList = (count, prefix) => ({ data: Array.from({ length: count }, (_, i) => ({ id: `${prefix}-${i + 1}`, name: `${prefix} ${i + 1}` })) });
+  const listKeys = [];
+  await page.route(/\/models$/, (route) => {
+    listKeys.push(route.request().headers().authorization ?? '');
+    const url = route.request().url();
+    const list = url.includes('openrouter') ? modelList(30, 'router') : modelList(3, 'seek');
+    return route.fulfill({ json: list, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } });
+  });
+  await page.getByRole('button', { name: '更换', exact: true }).click();
+  const keyBox = page.getByLabel('API 密钥', { exact: true });
+  const saved = () => page.evaluate(() => window.__seed.settings.ai);
+  check('saved key is never shown', (await keyBox.inputValue()) === '' && /已保存/.test(await keyBox.getAttribute('placeholder')));
+  await page.locator('.provider-choice', { hasText: 'OpenRouter' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('#ai-model option').length === 31);
+  check('public model list loads without a key', listKeys.at(-1) === '');
+  await page.getByLabel('搜索模型', { exact: true }).fill('router 30');
+  check('model search narrows the list', (await page.locator('#ai-model option').count()) === 2);
+  await page.locator('#ai-model').selectOption('router-30');
+  await page.getByRole('button', { name: '测试并保存', exact: true }).click();
+  check('a new provider needs its own key', /请填写 API 密钥/.test(await page.locator('.ai-connection .inline-error').innerText()));
+  await page.locator('.provider-choice', { hasText: 'DeepSeek' }).click();
+  check('switching provider clears the model', (await page.locator('#ai-model').inputValue()) === '');
+  await keyBox.fill('bad');
+  await keyBox.blur();
+  await page.waitForFunction(() => document.querySelectorAll('#ai-model option').length === 4);
+  check('keyed list loads after the key is entered', listKeys.at(-1) === 'Bearer bad');
+  await page.locator('#ai-model').selectOption('seek-2');
+  await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-ai-form.png'), fullPage: true });
+  await page.getByRole('button', { name: '测试并保存', exact: true }).click();
+  await page.waitForFunction(() => /401/.test(document.querySelector('.ai-connection .inline-error')?.textContent ?? ''));
+  check('a failed test keeps the working connection', (await saved()).model === 'gpt-4o-mini' && (await saved()).apiKey === 'sk-demo');
   await page.evaluate(() => {
     window.__failSave = true;
   });
-  await page.getByLabel('模型', { exact: true }).fill('changed-model');
+  await keyBox.fill('good');
+  await page.getByRole('button', { name: '测试并保存', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.save-status')?.textContent.includes('保存失败'));
   check('failed save does not claim success', !(await page.locator('.save-status').textContent()).includes('已保存'));
   await page.evaluate(() => {
@@ -142,7 +172,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.save-status')?.textContent.includes('已保存'));
   check(
     'retry persists the edited value',
-    (await page.evaluate(() => window.__seed.settings.ai.model)) === 'changed-model',
+    JSON.stringify([(await saved()).baseUrl, (await saved()).apiKey, (await saved()).model]) === JSON.stringify(['https://api.deepseek.com/v1', 'good', 'seek-2']),
   );
   await page.screenshot({ path: path.join(root, '.tmp/shots/workspace-settings.png'), fullPage: true });
   for (const width of [1280, 768, 390]) {

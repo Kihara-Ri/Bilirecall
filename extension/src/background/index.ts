@@ -1,6 +1,7 @@
 import { archiveOf } from '../lib/archive';
 import { HistorySync } from '../lib/history-sync';
 import { HistoryDb, type HistoryItem } from '../lib/history-db';
+import { parseConnection } from '../lib/ai-connection';
 import { historyAlert } from '../lib/history-alert';
 import { backfillHistory, localItem } from '../lib/local-history';
 import { historyTime, inLibrary } from '../lib/history';
@@ -1209,7 +1210,7 @@ async function handleRequest(request: RuntimeRequest): Promise<BackgroundResult>
     }
     case 'test-ai': {
       try {
-        return { ok: true, data: { model: await pingAi(settings) } };
+        return { ok: true, data: { model: await pingAi(request.connection ? { ...settings, ai: { ...settings.ai, ...parseConnection(request.connection) } } : settings) } };
       } catch (error) {
         return { ok: false, error: message(error) };
       }

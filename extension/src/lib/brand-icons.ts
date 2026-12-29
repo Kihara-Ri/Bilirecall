@@ -72,6 +72,8 @@ const BRANDS: Array<[RegExp, string]> = [
 
 /** Path data of the provider's own mark, or null when we have not collected it. */
 export function brandPath(provider: string): string | null {
+  // OpenCode 的地址里带有 openai 字样，不能因此配上 OpenAI 的标志。
+  if (/opencode/i.test(provider)) return null;
   for (const [pattern, path] of BRANDS) if (pattern.test(provider)) return path;
   return null;
 }

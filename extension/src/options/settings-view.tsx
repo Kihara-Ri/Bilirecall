@@ -6,6 +6,8 @@ import { backupFilename, buildHistoryBackup, importBackup, parseBackup } from '.
 import { sendToBackground } from '../lib/messages';
 import type { SchemaReview } from '../lib/notion';
 import { downloadText } from '../lib/download';
+import { AiConnectionForm } from './ai-connection';
+import { ensureOrigin } from './permissions';
 
 function Toggle({
   label,
@@ -61,23 +63,6 @@ function Field({
   );
 }
 
-/**
- * 可选主机权限只声明了 https 通配、http://localhost 与 http://127.0.0.1 三种模式。
- * 请求一个没声明过的 origin 会直接返回 false（连弹窗都没有），所以这里先构造模式、
- * 再让用户确认 —— 本地模型（http://127.0.0.1:11434）也要走同一条路。
- */
-async function ensureOrigin(url: string, purpose: string): Promise<string> {
-  let origin = '';
-  try {
-    origin = new URL(url).origin + '/*';
-  } catch {
-    throw new Error(`${purpose} 不是合法网址`);
-  }
-  if (await chrome.permissions.contains({ origins: [origin] })) return origin;
-  if (!(await chrome.permissions.request({ origins: [origin] }))) throw new Error(`需要授权才能访问 ${origin}`);
-  return origin;
-}
-
 /** 服务关闭时保留配置但不铺开表单，协议解释只在需要时展开。 */
 export function SettingsView({
   db,
@@ -101,12 +86,12 @@ export function SettingsView({
   const [notionStatus, setNotionStatus] = useState('尚未测试连接');
   const [connectionDetails, setConnectionDetails] = useState<string[]>([]);
   const [diagnostic, setDiagnostic] = useState('');
-  async function test(type: 'test-ai' | 'test-notion' | 'test-relation') {
+  async function test(type: 'test-notion' | 'test-relation') {
     setBusy(true);
     try {
       if (type !== 'test-relation') {
         // Notion 与 B站 是 manifest 里的必需主机权限，contains 会直接放行，不再多弹一次窗。
-        await ensureOrigin(type === 'test-notion' ? 'https://api.notion.com' : s.ai.baseUrl, type === 'test-notion' ? 'Notion' : 'AI 服务地址');
+        await ensureOrigin('https://api.notion.com', 'Notion');
       }
       const result = await sendToBackground<{
         review?: SchemaReview | null;
@@ -373,19 +358,7 @@ export function SettingsView({
         </Toggle>
         {s.ai.enabled && (
           <div class="setting-fields">
-            <Field
-              label="服务地址"
-              value={s.ai.baseUrl}
-              change={(value) => patch({ ai: { baseUrl: value } })}
-              hint="兼容 OpenAI API 的服务地址，以 /v1 结尾。"
-            />
-            <Field
-              label="API 密钥"
-              type="password"
-              value={s.ai.apiKey}
-              change={(value) => patch({ ai: { apiKey: value } })}
-            />
-            <Field label="模型" value={s.ai.model} change={(value) => patch({ ai: { model: value } })} />
+            <AiConnectionForm ai={s.ai} save={(connection) => patch({ ai: connection })} notify={notify} />
             <Field label="输出语言" value={s.ai.language} change={(value) => patch({ ai: { language: value } })} />
             <details class="advanced">
               <summary>高级设置</summary>
@@ -399,9 +372,6 @@ export function SettingsView({
                 <small>返回 JSON，包含 summary、outline、keyPoints；{'{{language}}'} 替换为输出语言。</small>
               </label>
             </details>
-            <button disabled={busy} onClick={() => void test('test-ai')}>
-              测试 AI 连接
-            </button>
           </div>
         )}
       </section>

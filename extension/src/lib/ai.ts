@@ -1,3 +1,4 @@
+import { providerFor } from './ai-connection';
 import { BiliVaultError } from './errors';
 import { clockLabel } from './outline';
 import type { AnalysisResult, Settings, SubtitleSegment, VideoRecord } from './types';
@@ -65,6 +66,7 @@ const PROVIDERS: Array<[RegExp, string]> = [
   [/bigmodel|zhipu/i, '智谱'],
   [/dashscope|aliyuncs/i, '通义千问'],
   [/openrouter/i, 'OpenRouter'],
+  [/opencode\.ai/i, 'OpenCode Go'],
   [/siliconflow/i, 'SiliconFlow'],
   [/groq/i, 'Groq'],
   [/anthropic/i, 'Anthropic'],
@@ -104,21 +106,72 @@ export function parseAnalysis(content: string, provider: string, model: string):
   };
 }
 
-export async function pingAi(settings: Settings, http: FetchLike = browserFetch): Promise<string> {
+/** 常见状态码换成用户能行动的话；保留状态码和原文片段，方便排查。 */
+function httpFailure(status: number, text: string): BiliVaultError {
+  const tip =
+    status === 401
+      ? 'API 密钥无效'
+      : status === 402
+        ? '账户余额不足'
+        : status === 403
+          ? '这个密钥没有权限使用所选模型'
+          : status === 404
+            ? '服务地址或模型 ID 不对'
+            : status === 429
+              ? '请求太频繁或额度已用完'
+              : '';
+  return new BiliVaultError(`AI 服务 HTTP ${status}：${tip ? `${tip}。` : ''}${text.slice(0, 200)}`);
+}
+
+/** 发一次对话请求并取回正文。连接测试和生成摘要走同一条路，测试通过就代表摘要能用。 */
+async function chat(
+  settings: Settings,
+  messages: Array<{ role: string; content: string }>,
+  options: Record<string, number>,
+  timeoutMs: number,
+  http: FetchLike,
+): Promise<unknown> {
   const base = settings.ai.baseUrl.replace(/\/+$/, '');
-  let response: Response;
-  try {
-    response = await http(`${base}/chat/completions`, {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.ai.apiKey}` };
+  // OpenCode Go 要求每次会话带一个标识；随机生成，不含用户信息。
+  if (providerFor(base).id === 'opencode-go') headers['x-opencode-session'] = `recall_${crypto.randomUUID()}`;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const send = (extra: Record<string, number>) =>
+    http(`${base}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.ai.apiKey}` },
-      body: JSON.stringify({ model: settings.ai.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 5 }),
-      signal: AbortSignal.timeout(PING_TIMEOUT_MS),
+      headers,
+      body: JSON.stringify({ model: settings.ai.model, messages, ...extra }),
+      signal,
     });
+  let status: number;
+  let text: string;
+  try {
+    let response = await send(options);
+    status = response.status;
+    text = await response.text();
+    // 推理类模型不接受 temperature / max_tokens，报错里会点名；去掉这些可选参数再试一次。
+    if (status === 400 && Object.keys(options).some((name) => text.includes(name))) {
+      response = await send({});
+      status = response.status;
+      text = await response.text();
+    }
   } catch (error) {
-    throw readableFailure(error, PING_TIMEOUT_MS);
+    throw readableFailure(error, timeoutMs);
   }
-  const text = await response.text();
-  if (response.status >= 300) throw new BiliVaultError(`AI 服务 HTTP ${response.status}：${text.slice(0, 200)}`);
+  if (status >= 300) throw httpFailure(status, text);
+  let payload: any;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new BiliVaultError('AI 服务返回的不是 JSON');
+  }
+  if (!Array.isArray(payload?.choices) || !payload.choices.length) throw new BiliVaultError('AI 服务没有返回有效的模型回复');
+  return payload.choices[0]?.message?.content;
+}
+
+export async function pingAi(settings: Settings, http: FetchLike = browserFetch): Promise<string> {
+  // 只看有没有回复，不看内容：推理模型可能把很短的额度全用在思考上，正文是空的。
+  await chat(settings, [{ role: 'user', content: 'ping' }], { max_tokens: 5 }, PING_TIMEOUT_MS, http);
   return settings.ai.model;
 }
 
@@ -128,27 +181,7 @@ export async function summarize(
   http: FetchLike = browserFetch,
 ): Promise<AnalysisResult> {
   if (!settings.ai.enabled || !settings.ai.apiKey) throw new BiliVaultError('未启用 AI 摘要或未填写 API Key');
-  const base = settings.ai.baseUrl.replace(/\/+$/, '');
-  let response: Response;
-  try {
-    response = await http(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.ai.apiKey}` },
-      body: JSON.stringify({ model: settings.ai.model, messages: buildMessages(record, settings), temperature: 0.3 }),
-      signal: AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
-    });
-  } catch (error) {
-    throw readableFailure(error, SUMMARY_TIMEOUT_MS);
-  }
-  const text = await response.text();
-  if (response.status >= 300) throw new BiliVaultError(`AI 服务 HTTP ${response.status}：${text.slice(0, 200)}`);
-  let payload: any;
-  try {
-    payload = JSON.parse(text);
-  } catch {
-    throw new BiliVaultError('AI 服务返回的不是 JSON');
-  }
-  const content = payload?.choices?.[0]?.message?.content;
+  const content = await chat(settings, buildMessages(record, settings), { temperature: 0.3 }, SUMMARY_TIMEOUT_MS, http);
   if (typeof content !== 'string' || !content.trim()) throw new BiliVaultError('AI 服务未返回内容');
-  return parseAnalysis(content, base, settings.ai.model);
+  return parseAnalysis(content, settings.ai.baseUrl.replace(/\/+$/, ''), settings.ai.model);
 }

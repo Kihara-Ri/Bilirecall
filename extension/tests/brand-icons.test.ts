@@ -9,6 +9,10 @@ describe('brandPath', () => {
     expect(brandPath('DeepSeek https://api.deepseek.com/v1')).toBe(deepseek);
   });
 
+  it('does not mistake an OpenAI-compatible path for OpenAI itself', () => {
+    expect(brandPath('https://opencode.ai/inference/go/openai/v1')).toBeNull();
+  });
+
   it('gives every provider its own mark', () => {
     const seen = new Map<string, string>();
     for (const endpoint of [

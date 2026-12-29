@@ -68,6 +68,7 @@ Chrome → `chrome://extensions` → 打开「开发者模式」→「加载已�
 6. 打开管理页，默认进入 **历史记录**：按日期浏览封面、标题、UP主、观看时间与进度；支持搜索，按类型、时间、互动筛选；封面底部的进度条表示看到哪里，点击继续播放。每行右侧「收录」直接加入知识库。
 7. **知识库**只显示收录内容：可以按未完成 / 出错 / 有笔记筛选，出错的可以就地重试。点封面播放原视频，点标题打开阅读页看摘要、改笔记、搜字幕；点时间戳从那一刻播放。导出和写入 Notion 不作用于仅导入的历史。
 8. **设置**为单列分组：历史记录、备份与导出、知识库、AI 摘要、Notion、更多。关闭服务时收起表单但保留配置；提示词、字幕重试参数、Webhook 和诊断按需展开。写入成功才显示“已保存”，失败可重试。
+   **模型连接**：选 OpenAI / DeepSeek / OpenRouter / OpenCode Go 或自定义地址，填密钥后从服务商的列表里选模型（可搜索，也可手动填写）。点「测试并保存」，真实请求通过后才替换正在使用的配置；密钥不回显，换服务商要重新填。本机服务（如 Ollama）选自定义，填 `http://localhost:端口/v1`，密钥可留空。
 
 ### Notion 准备
 
@@ -152,6 +153,8 @@ B站视频页 / YouTube watch·shorts 页
 | `src/lib/media.ts` | 封面地址规范化（`http` / `//` → `https`，只接受 B站 / YouTube 图片 CDN） |
 | `src/lib/ai.ts` | OpenAI 兼容摘要、按 baseUrl 识别提供商（`providerLabel`，即面板上那枚徽标） |
 | `src/lib/store.ts` | 存储抽象 + 仓库（记录 / 队列 / 搜索） |
+| `src/lib/ai-connection.ts` | 模型连接：服务商预设、地址与密钥校验、读取模型列表 |
+| `src/options/ai-connection.tsx` | 模型连接表单：选服务商 → 填密钥 → 选模型 → 测试通过才保存 |
 | `src/lib/http.ts` | 统一 fetch 包装与请求超时（B站 / 字幕 CDN / AI / Notion / Webhook 各有上限） |
 | `src/lib/bridge.ts` | 页面桥接的输入校验（BV 号 / 11 位 videoId、正整数 aid/cid、文本与轨道数截断、动作端点白名单、转录令牌） |
 | `src/lib/stats.ts` | 归档统计 + 按版本号缓存（面板 1.5 秒轮询不重读整份归档） |
@@ -273,7 +276,7 @@ Recall                                   历史 知识库 设置
 ```sh
 npm run dev         # 开发循环：改 src/ 自动重建 + 热重载（见下）
 npm run typecheck   # tsc --noEmit
-npm run test        # Vitest：327 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
+npm run test        # Vitest：337 项（字幕一致性、WBI 向量、桥接校验、超时、本地归档、Notion 分批、导出…）
 npm run build       # esbuild → dist/
 npm run e2e         # 真实 Chromium 加载扩展跑完整场景（需已 build）
 npm run ui-audit    # 面板 / 设置页 / 阅读页的渲染 + 对比度 + 布局断言
@@ -315,7 +318,7 @@ npm run dev -- --smoke   # 无头自检：构建 → 重载 → 证明扩展真�
 - 主机权限：`*.bilibili.com`、`*.hdslb.com`、`api.notion.com`、`www.youtube.com`（YouTube 字幕捕获）；调用自建 AI / Webhook 时按需请求该域名权限。
 - 所有凭据只存在本机 `chrome.storage.local`，不经过任何第三方服务，只发给你自己配置的端点。
 - 完整的数据清单、外发范围与删除方式见 [`docs/privacy.md`](docs/privacy.md)（可直接作为商店的隐私政策 URL 使用）。
-- 可选主机权限只声明了 https 通配与 `http://localhost`、`http://127.0.0.1`（本地模型），并且只在你点「测试 AI 连接 / 授权并测试 Webhook」时按需申请你填的那个域名——没声明过的 origin 申请会静默失败（连弹窗都没有）。
+- 可选主机权限只声明了 https 通配与 `http://localhost`、`http://127.0.0.1`（本地模型），并且只在你点「测试并保存 / 测试连接 / 读取模型列表 / 授权并测试 Webhook」时按需申请你填的那个域名——没声明过的 origin 申请会静默失败（连弹窗都没有）。
 
 ## 数据来源：标题与 UP主
 
